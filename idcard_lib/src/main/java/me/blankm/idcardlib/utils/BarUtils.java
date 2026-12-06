@@ -2,11 +2,12 @@ package me.blankm.idcardlib.utils;
 
 import android.app.Activity;
 import android.content.Context;
-import android.content.res.Resources;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
-import android.view.WindowManager;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import me.blankm.idcardlib.R;
 
 import androidx.annotation.NonNull;
 
@@ -22,7 +23,7 @@ public class BarUtils {
 
    private static final String TAG_STATUS_BAR = "TAG_STATUS_BAR";
    private static final String TAG_OFFSET     = "TAG_OFFSET";
-   private static final int    KEY_OFFSET     = -123;
+   private static final int    KEY_OFFSET     = R.id.idcard_status_bar_offset;
 
    /** 工具类，禁止实例化 */
    private BarUtils() {
@@ -35,9 +36,7 @@ public class BarUtils {
     * @return the status bar's height
     */
    public static int getStatusBarHeight(Context context) {
-      Resources resources = context.getResources();
-      int resourceId = resources.getIdentifier("status_bar_height", "dimen", "android");
-      return resources.getDimensionPixelSize(resourceId);
+      return ScreenUtils.getStatusBarHeight(context);
    }
 
 
@@ -61,11 +60,11 @@ public class BarUtils {
    public static void setStatusBarVisibility(Context context, @NonNull final Window window,
                                              final boolean isVisible) {
       if (isVisible) {
-         window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+         WindowCompat.getInsetsController(window, window.getDecorView()).show(WindowInsetsCompat.Type.statusBars());
          showStatusBarView(window);
          addMarginTopEqualStatusBarHeight(context,window);
       } else {
-         window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+         WindowCompat.getInsetsController(window, window.getDecorView()).hide(WindowInsetsCompat.Type.statusBars());
          hideStatusBarView(window);
          subtractMarginTopEqualStatusBarHeight(context,window);
       }
@@ -81,14 +80,17 @@ public class BarUtils {
     */
    public static void addMarginTopEqualStatusBarHeight(Context context, @NonNull View view) {
       view.setTag(TAG_OFFSET);
-      Object haveSetOffset = view.getTag(KEY_OFFSET);
-      if (haveSetOffset != null && (Boolean) haveSetOffset) return;
+      if (view.getTag(KEY_OFFSET) instanceof Integer) return;
+      if (!(view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams)) return;
+      int offset = getStatusBarHeight(context);
+      if (offset == 0) return;
       ViewGroup.MarginLayoutParams layoutParams = (ViewGroup.MarginLayoutParams) view.getLayoutParams();
       layoutParams.setMargins(layoutParams.leftMargin,
-              layoutParams.topMargin + getStatusBarHeight(context),
+              layoutParams.topMargin + offset,
               layoutParams.rightMargin,
               layoutParams.bottomMargin);
-      view.setTag(KEY_OFFSET, true);
+      view.setTag(KEY_OFFSET, offset);
+      view.setLayoutParams(layoutParams);
    }
 
    /**
@@ -98,13 +100,15 @@ public class BarUtils {
     */
    public static void subtractMarginTopEqualStatusBarHeight(Context context,@NonNull View view) {
       Object haveSetOffset = view.getTag(KEY_OFFSET);
-      if (haveSetOffset == null || !(Boolean) haveSetOffset) return;
+      if (!(haveSetOffset instanceof Integer)) return;
+      if (!(view.getLayoutParams() instanceof ViewGroup.MarginLayoutParams)) return;
       ViewGroup.MarginLayoutParams layoutParams = (ViewGroup.MarginLayoutParams) view.getLayoutParams();
       layoutParams.setMargins(layoutParams.leftMargin,
-              layoutParams.topMargin - getStatusBarHeight(context),
+              layoutParams.topMargin - (Integer) haveSetOffset,
               layoutParams.rightMargin,
               layoutParams.bottomMargin);
-      view.setTag(KEY_OFFSET, false);
+      view.setTag(KEY_OFFSET, null);
+      view.setLayoutParams(layoutParams);
    }
 
 

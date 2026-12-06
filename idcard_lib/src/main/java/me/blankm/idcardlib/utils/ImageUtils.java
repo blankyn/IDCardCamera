@@ -36,6 +36,40 @@ import java.io.OutputStream;
  * @revise:
  */
 public class ImageUtils {
+    public static Bitmap decodeUpright(String path, int maxSize) {
+        Bitmap bitmap = decodeSampledBitmap(path, maxSize, maxSize);
+        if (bitmap == null) return null;
+        Matrix matrix = new Matrix();
+        try {
+            androidx.exifinterface.media.ExifInterface exif = new androidx.exifinterface.media.ExifInterface(path);
+            int orientation = exif.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, 1);
+            switch (orientation) {
+                case 2: matrix.setScale(-1, 1); break;
+                case 3: matrix.setRotate(180); break;
+                case 4: matrix.setScale(1, -1); break;
+                case 5: matrix.setRotate(90); matrix.postScale(-1, 1); break;
+                case 6: matrix.setRotate(90); break;
+                case 7: matrix.setRotate(270); matrix.postScale(-1, 1); break;
+                case 8: matrix.setRotate(270); break;
+                default: break;
+            }
+            Bitmap upright = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), matrix, true);
+            if (upright != bitmap) bitmap.recycle();
+            return upright;
+        } catch (IOException e) {
+            LogUtils.w("ImageUtils", "读取图片方向失败: " + e);
+            return bitmap;
+        }
+    }
+
+    public static Bitmap cropNormalized(Bitmap bitmap, android.graphics.RectF selection) {
+        if (bitmap == null || selection == null) return null;
+        int[] bounds = CropGeometry.toPixels(selection.left, selection.top,
+                selection.right, selection.bottom, bitmap.getWidth(), bitmap.getHeight());
+        return bounds == null ? null : Bitmap.createBitmap(bitmap,
+                bounds[0], bounds[1], bounds[2], bounds[3]);
+    }
+
 
     /**
      * 按目标尺寸采样解码图片，避免大图整图解码导致 OOM

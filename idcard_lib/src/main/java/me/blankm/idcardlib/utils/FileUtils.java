@@ -159,10 +159,11 @@ public final class FileUtils {
         } else {
             file = context.getCacheDir();
         }
+        if (file == null) file = context.getFilesDir();
         String path = file.getPath() + "/cache";
         File cachePath = new File(path);
         if (!cachePath.exists())
-            cachePath.mkdir();
+            cachePath.mkdirs();
         return path;
     }
 

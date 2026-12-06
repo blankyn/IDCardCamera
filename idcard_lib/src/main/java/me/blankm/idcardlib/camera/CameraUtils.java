@@ -10,6 +10,9 @@ import android.hardware.Camera;
 public class CameraUtils {
 
     private static Camera camera;
+    private static int cameraId;
+
+    public static int getCameraId() { return cameraId; }
 
     /**
      * 检查是否有相机
@@ -18,13 +21,7 @@ public class CameraUtils {
      * @return
      */
     public static boolean hasCamera(Context context) {
-        if (context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA)) {
-            // this device has a camera
-            return true;
-        } else {
-            // no camera on this device
-            return false;
-        }
+        return context.getPackageManager().hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY);
     }
 
     /**
@@ -35,7 +32,16 @@ public class CameraUtils {
     public static Camera openCamera() {
         camera = null;
         try {
-            camera = Camera.open(); // attempt to get a Camera instance
+            cameraId = 0;
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            for (int id = 0; id < Camera.getNumberOfCameras(); id++) {
+                Camera.getCameraInfo(id, info);
+                if (info.facing == Camera.CameraInfo.CAMERA_FACING_BACK) {
+                    cameraId = id;
+                    break;
+                }
+            }
+            camera = Camera.open(cameraId);
         } catch (Exception e) {
             // Camera is not available (in use or does not exist)
         }

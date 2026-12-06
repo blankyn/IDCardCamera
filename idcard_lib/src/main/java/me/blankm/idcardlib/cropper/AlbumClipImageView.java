@@ -24,6 +24,7 @@ import android.view.View;
 import androidx.appcompat.widget.AppCompatImageView;
 
 import me.blankm.idcardlib.R;
+import me.blankm.idcardlib.utils.CropGeometry;
 
 /**
  * 相册选图的手动裁剪视图（缩放拖动 + 矩形裁剪框）。
@@ -69,6 +70,7 @@ public class AlbumClipImageView extends AppCompatImageView
      */
     private GestureDetector mGestureDetector;
     private boolean isAutoScale;
+    private AutoScaleRunnable autoScaleTask;
 
     private float mLastX;
     private float mLastY;
@@ -102,9 +104,9 @@ public class AlbumClipImageView extends AppCompatImageView
                         float x = e.getX();
                         float y = e.getY();
                         if (getScale() < mScaleMin) {
-                            AlbumClipImageView.this.postDelayed(new AutoScaleRunnable(mScaleMin, x, y), 16);
+                            startAutoScale(mScaleMin, x, y);
                         } else {
-                            AlbumClipImageView.this.postDelayed(new AutoScaleRunnable(mInitScale, x, y), 16);
+                            startAutoScale(mInitScale, x, y);
                         }
                         isAutoScale = true;
 
@@ -129,6 +131,24 @@ public class AlbumClipImageView extends AppCompatImageView
         mPaint.setTextSize(textSize);
         ta.recycle();
         mPaint.setDither(true);
+    }
+
+    private void startAutoScale(float scale, float x, float y) {
+        cancelAutoScale();
+        autoScaleTask = new AutoScaleRunnable(scale, x, y);
+        postDelayed(autoScaleTask, 16);
+    }
+
+    private void cancelAutoScale() {
+        if (autoScaleTask != null) removeCallbacks(autoScaleTask);
+        autoScaleTask = null;
+        isAutoScale = false;
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        cancelAutoScale();
+        super.onDetachedFromWindow();
     }
 
     /**
@@ -165,6 +185,7 @@ public class AlbumClipImageView extends AppCompatImageView
 
         @Override
         public void run() {
+            if (autoScaleTask != this || getDrawable() == null) return;
             // 进行缩放
             mScaleMatrix.postScale(tmpScale, tmpScale, x, y);
             checkBorder();
@@ -181,6 +202,7 @@ public class AlbumClipImageView extends AppCompatImageView
                 mScaleMatrix.postScale(deltaScale, deltaScale, x, y);
                 checkBorder();
                 setImageMatrix(mScaleMatrix);
+                autoScaleTask = null;
                 isAutoScale = false;
             }
 
@@ -337,34 +359,37 @@ public class AlbumClipImageView extends AppCompatImageView
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         super.onLayout(changed, left, top, right, bottom);
+        int previousLeft = mClipBorder.left;
+        int previousTop = mClipBorder.top;
+        int previousRight = mClipBorder.right;
+        int previousBottom = mClipBorder.bottom;
         updateBorder();
+        if (previousLeft != mClipBorder.left || previousTop != mClipBorder.top
+                || previousRight != mClipBorder.right || previousBottom != mClipBorder.bottom) {
+            resetImageMatrix();
+        }
     }
 
     /**
      * 更新裁剪边界，防止图片拖动超出裁剪框范围（自动回弹）。
      */
     private void updateBorder() {
-        final int width = getWidth();
-        final int height = getHeight();
-        mClipBorder.left = mClipPadding;
-        mClipBorder.right = width - mClipPadding;
-        final int borderHeight = mClipBorder.width() * mAspectY / mAspectX;
-        if (mDrawCircleFlag == true) { // 如果是圆形,宽高比例是1:1
-            final int borderTempHeight = mClipBorder.width() * 1 / 1;
-            mClipBorder.top = (height - borderTempHeight) / 2;
-            mClipBorder.bottom = mClipBorder.top + borderTempHeight;
-        } else { // 如果不是圆形,根据宽高比例
-            mClipBorder.top = (height - borderHeight) / 2;
-            mClipBorder.bottom = mClipBorder.top + borderHeight;
-        }
+        int[] bounds = CropGeometry.fitAspect(getWidth(), getHeight(), mClipPadding,
+                mDrawCircleFlag ? 1 : mAspectX, mDrawCircleFlag ? 1 : mAspectY);
+        if (bounds == null) mClipBorder.setEmpty();
+        else mClipBorder.set(bounds[0], bounds[1], bounds[0] + bounds[2], bounds[1] + bounds[3]);
     }
 
     /**
      * 设置裁剪框的宽高比。
      */
     public void setAspect(int aspectX, int aspectY) {
+        if (aspectX <= 0 || aspectY <= 0) throw new IllegalArgumentException("Aspect must be positive");
         mAspectX = aspectX;
         mAspectY = aspectY;
+        updateBorder();
+        resetImageMatrix();
+        invalidate();
     }
 
     /**
@@ -424,6 +449,10 @@ public class AlbumClipImageView extends AppCompatImageView
      * 垂直方向与View的边矩
      */
     public void resetImageMatrix() {
+        cancelAutoScale();
+        lastPointerCount = 0;
+        isCanDrag = false;
+        updateBorder();
         final Drawable d = getDrawable();
         if (d == null) {
             return;
@@ -432,6 +461,7 @@ public class AlbumClipImageView extends AppCompatImageView
         final int dWidth = d.getIntrinsicWidth();
         final int dHeight = d.getIntrinsicHeight();
 
+        if (dWidth <= 0 || dHeight <= 0 || mClipBorder.isEmpty()) return;
         final int cWidth = mClipBorder.width();
         final int cHeight = mClipBorder.height();
 
@@ -442,7 +472,7 @@ public class AlbumClipImageView extends AppCompatImageView
         final float dx;
         final float dy;
 
-        if (dWidth * cHeight > cWidth * dHeight) {
+        if ((long) dWidth * cHeight > (long) cWidth * dHeight) {
             scale = cHeight / (float) dHeight;
         } else {
             scale = cWidth / (float) dWidth;
@@ -467,30 +497,51 @@ public class AlbumClipImageView extends AppCompatImageView
      * @return 返回剪切后的bitmap对象
      */
     public Bitmap clip() {
-        final Drawable drawable = getDrawable();
-        final Bitmap originalBitmap = ((BitmapDrawable) drawable).getBitmap();
+        ClipSnapshot snapshot = snapshotClip();
+        return snapshot == null ? null : snapshot.clip();
+    }
 
-        final float[] matrixValues = new float[9];
-        mScaleMatrix.getValues(matrixValues);
-        final float scale = matrixValues[Matrix.MSCALE_X] * drawable.getIntrinsicWidth() / originalBitmap.getWidth();
-        final float transX = matrixValues[Matrix.MTRANS_X];
-        final float transY = matrixValues[Matrix.MTRANS_Y];
+    /** Capture view state on the UI thread; crop the immutable snapshot on a worker. */
+    public ClipSnapshot snapshotClip() {
+        Drawable drawable = getDrawable();
+        if (!(drawable instanceof BitmapDrawable) || mClipBorder.isEmpty()) return null;
+        Bitmap bitmap = ((BitmapDrawable) drawable).getBitmap();
+        if (bitmap == null || bitmap.isRecycled() || drawable.getIntrinsicWidth() <= 0
+                || drawable.getIntrinsicHeight() <= 0) return null;
+        Matrix inverse = new Matrix();
+        if (!mScaleMatrix.invert(inverse)) return null;
+        RectF selection = new RectF(mClipBorder);
+        inverse.mapRect(selection);
+        int[] bounds = CropGeometry.toPixels(selection.left / drawable.getIntrinsicWidth(),
+                selection.top / drawable.getIntrinsicHeight(),
+                selection.right / drawable.getIntrinsicWidth(),
+                selection.bottom / drawable.getIntrinsicHeight(), bitmap.getWidth(), bitmap.getHeight());
+        return bounds == null ? null : new ClipSnapshot(bitmap, bounds, mMaxOutputWidth);
+    }
 
-        final float cropX = (-transX + mClipBorder.left) / scale;
-        final float cropY = (-transY + mClipBorder.top) / scale;
-        final float cropWidth = mClipBorder.width() / scale;
-        final float cropHeight = mClipBorder.height() / scale;
+    public static final class ClipSnapshot {
+        private final Bitmap bitmap;
+        private final int[] bounds;
+        private final int maxOutputWidth;
 
-        Matrix outputMatrix = null;
-        if (mMaxOutputWidth > 0 && cropWidth > mMaxOutputWidth) {
-            final float outputScale = mMaxOutputWidth / cropWidth;
-            outputMatrix = new Matrix();
-            outputMatrix.setScale(outputScale, outputScale);
+        private ClipSnapshot(Bitmap bitmap, int[] bounds, int maxOutputWidth) {
+            this.bitmap = bitmap;
+            this.bounds = bounds;
+            this.maxOutputWidth = maxOutputWidth;
         }
 
-        return Bitmap.createBitmap(originalBitmap,
-                (int) cropX, (int) cropY, (int) cropWidth, (int) cropHeight,
-                outputMatrix, false);
+        public Bitmap clip() {
+            if (bitmap.isRecycled()) return null;
+            Matrix output = null;
+            if (maxOutputWidth > 0 && bounds[2] > maxOutputWidth) {
+                float scale = maxOutputWidth / (float) bounds[2];
+                output = new Matrix();
+                output.setScale(scale, scale);
+            }
+            // Always return an independent bitmap: callers may recycle their result.
+            Bitmap cropped = Bitmap.createBitmap(bitmap, bounds[0], bounds[1], bounds[2], bounds[3], output, false);
+            return cropped == bitmap ? bitmap.copy(Bitmap.Config.ARGB_8888, false) : cropped;
+        }
     }
 
     /**

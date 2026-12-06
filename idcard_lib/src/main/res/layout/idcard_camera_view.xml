@@ -4,10 +4,12 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:id="@+id/idcard_root"
     android:background="#73000000">
 
     <me.blankm.idcardlib.camera.CameraPreview
         android:id="@+id/camera_preview"
+        android:layout_centerInParent="true"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:visibility="gone" />
@@ -90,7 +92,7 @@
             android:id="@+id/iv_camera_album"
             android:layout_width="45dp"
             android:layout_height="45dp"
-            android:layout_marginLeft="30dp"
+            android:layout_marginStart="30dp"
             android:layout_marginTop="20dp"
             android:background="@drawable/album_iv_bg"
             android:contentDescription="@null"

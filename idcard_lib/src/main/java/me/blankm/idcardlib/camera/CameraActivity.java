@@ -13,9 +13,7 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.hardware.Camera;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -30,8 +28,13 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.PickVisualMediaRequest;
+import androidx.activity.result.contract.ActivityResultContracts;
+
+import me.blankm.idcardlib.utils.WindowUtils;
+
 import androidx.core.app.ActivityCompat;
 
 import me.blankm.idcardlib.cropper.CropImageView;
@@ -54,7 +57,6 @@ import me.blankm.idcardlib.utils.UriUtils;
 
 import java.io.File;
 import java.io.FileOutputStream;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -153,8 +155,9 @@ public class CameraActivity extends AppCompatActivity implements View.OnClickLis
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        boolean isPermissions = true;
-        for (int i = 0; i < permissions.length; i++) {
+        if (requestCode != PERMISSION_CODE_FIRST) return;
+        boolean isPermissions = grantResults.length > 0;
+        for (int i = 0; i < grantResults.length; i++) {
             if (grantResults[i] == PackageManager.PERMISSION_DENIED) {
                 isPermissions = false;
                 if (!ActivityCompat.shouldShowRequestPermissionRationale(this, permissions[i])) {
@@ -179,11 +182,17 @@ public class CameraActivity extends AppCompatActivity implements View.OnClickLis
     /**
      * 权限校验通过后的初始化入口，设置布局、读取拍摄类型参数、依次初始化控件和监听器。
      */
+    private boolean initialized;
+
     private void init() {
+        if (initialized) return;
+        initialized = true;
         setContentView(R.layout.idcard_camera_view);
+        me.blankm.idcardlib.utils.WindowUtils.applyInsets(this, findViewById(R.id.idcard_root));
         mType = getIntent().getIntExtra(IDCardCameraSelect.TAKE_TYPE, 0);
         initView();
         initListener();
+        mCameraPreview.onStart();
         settingCameraType();
     }
 
@@ -204,19 +213,37 @@ public class CameraActivity extends AppCompatActivity implements View.OnClickLis
         titleTv = findViewById(R.id.idcard_title_tv);
         mAlbumClipIv = findViewById(R.id.album_clip_iv);
         mIdCardCameraRl = findViewById(R.id.idcard_camera_rl);
-        //宽 1080 高2232
-        float screenMinSize = Math.min(ScreenUtils.getScreenWidth(this), ScreenUtils.getScreenHeight(this));
-        float screenMaxSize = Math.max(ScreenUtils.getScreenWidth(this), ScreenUtils.getScreenHeight(this));
-        int mMargin = 8;
-        float width = screenMinSize - (mMargin * 4);
-        float height = screenMaxSize * 0.30f;
         tipParams = (FrameLayout.LayoutParams) mIdCardCameraTipStrTv.getLayoutParams();
-        mIdCardCameraTipStrTv.setText(R.string.idcard_positive_reverse_tip_str);
-        FrameLayout.LayoutParams cropParams = new FrameLayout.LayoutParams((int) width, (int) height);
-        cropParams.setMargins(mMargin, mMargin, mMargin, mMargin);
-        cropParams.gravity = Gravity.CENTER;
-        mIvCameraCrop.setLayoutParams(cropParams);
-        mIdCardCameraTipStrTv.setLayoutParams(tipParams);
+        View root = findViewById(R.id.idcard_root);
+        root.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            int width = v.getWidth() - v.getPaddingLeft() - v.getPaddingRight();
+            int height = v.getHeight() - v.getPaddingTop() - v.getPaddingBottom();
+            // Reserve room for the title and shutter controls in landscape and multi-window.
+            int availableHeight = Math.max(1, height - ScreenUtils.dip2px(this, 190));
+            int cropWidth = Math.max(1, Math.min(width - ScreenUtils.dip2px(this, 32),
+                    Math.round(availableHeight * 1.6f)));
+            int cropHeight = Math.max(1, Math.round(cropWidth / 1.6f));
+            android.view.ViewGroup.LayoutParams frame = mIdCardCropFly.getLayoutParams();
+            if (frame.height != cropHeight) {
+                frame.height = cropHeight;
+                mIdCardCropFly.setLayoutParams(frame);
+            }
+            if (mCropImageView.getVisibility() == View.VISIBLE) {
+                android.view.ViewGroup.LayoutParams manual = mCropImageView.getLayoutParams();
+                if (manual.width != width || manual.height != cropHeight) {
+                    manual.width = width;
+                    manual.height = cropHeight;
+                    mCropImageView.setLayoutParams(manual);
+                }
+            }
+            FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) mIvCameraCrop.getLayoutParams();
+            if (params.width != cropWidth || params.height != cropHeight) {
+                params.width = cropWidth;
+                params.height = cropHeight;
+                params.gravity = Gravity.CENTER;
+                mIvCameraCrop.setLayoutParams(params);
+            }
+        });
     }
 
     /**
@@ -303,52 +330,30 @@ public class CameraActivity extends AppCompatActivity implements View.OnClickLis
     /**
      * 调起系统相册选图，结果通过 {@link #onActivityResult} 回调处理。
      */
+    private final ActivityResultLauncher<PickVisualMediaRequest> albumPicker =
+            registerForActivityResult(new ActivityResultContracts.PickVisualMedia(), uri -> {
+                if (uri != null) loadAlbumImage(uri);
+            });
+
     private void albumChoosePhoto() {
-        //系统图库选择一张图片
-        Intent intent = new Intent(Intent.ACTION_PICK);
-        intent.setType("image/*");
-//         开启一个带有返回值的Activity，请求码为PHOTO_REQUEST_GALLERY
-        intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_WHEN_TASK_RESET);
-        startActivityForResult(intent, IDCardCameraSelect.REQUEST_ALBUM_CODE);
+        albumPicker.launch(new PickVisualMediaRequest.Builder()
+                .setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly.INSTANCE).build());
     }
 
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK) return;
-        if (requestCode != IDCardCameraSelect.REQUEST_ALBUM_CODE || data == null) return;
-        //拿到相册选择的图片show 到裁剪UI
-        final Uri uri = data.getData();
-        if (uri == null) return;
+    private void loadAlbumImage(Uri uri) {
         //显示加载提示
         mProgressHelper.show(R.string.loading_processing);
         //文件复制与图片解码都是耗时操作，放到后台线程
         mIoExecutor.execute(() -> {
             String path = "";
             Bitmap sourceBitmap = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                //适配AndroidQ
-                File file = UriUtils.uriToFileApiQ(this, uri);
-                if (file != null) {
-                    path = file.getPath();
-                    //采样解码，避免大图整图解码导致OOM。
-                    //上限取 2048 而非屏幕尺寸：裁剪后的身份证区域仍需保留足够分辨率用于识别
-                    sourceBitmap = ImageUtils.decodeSampledBitmap(path,
-                            MAX_ALBUM_IMAGE_SIZE, MAX_ALBUM_IMAGE_SIZE);
-                }
-            } else {
-                File file = UriUtils.getFileFromMediaUri(this, uri);
-                if (file != null) {
-                    path = file.getAbsolutePath();
-                    Bitmap photoBmp = null;
-                    try {
-                        photoBmp = UriUtils.getBitmapFormUri(this, Uri.fromFile(file));
-                    } catch (IOException e) {
-                        LogUtils.e(TAG, "相册图片解码失败", e);
-                    }
-                    int degree = UriUtils.getBitmapDegree(file.getAbsolutePath());
-                    //把图片旋转为正的方向
-                    sourceBitmap = UriUtils.rotateBitmapByDegree(photoBmp, degree);
+            File file = UriUtils.uriToFileApiQ(this, uri);
+            if (file != null) {
+                path = file.getPath();
+                try {
+                    sourceBitmap = ImageUtils.decodeUpright(path, MAX_ALBUM_IMAGE_SIZE);
+                } catch (RuntimeException | OutOfMemoryError error) {
+                    LogUtils.e(TAG, "所选图片处理失败", error);
                 }
             }
             final String finalPath = path;
@@ -386,62 +391,54 @@ public class CameraActivity extends AppCompatActivity implements View.OnClickLis
      * 拍照 1080  x  2340
      */
     private void takePhoto() {
+        Camera camera = mCameraPreview.getActiveCamera();
+        if (camera == null || !mCameraPreview.isEnabled()) return;
+        final RectF selection = WindowUtils.normalizedSelection(mCameraPreview, mIvCameraCrop);
+        if (selection == null) return;
+        final int rotation = mCameraPreview.getCaptureRotation();
+        if (mCameraPreview.isFrontCamera()) {
+            float left = selection.left;
+            selection.left = 1 - selection.right;
+            selection.right = 1 - left;
+        }
         mCameraPreview.setEnabled(false);
-        CameraUtils.getCamera().setOneShotPreviewCallback(new Camera.PreviewCallback() {
-            @Override
-            public void onPreviewFrame(final byte[] bytes, Camera camera) {
-                //获取预览大小
-                final Camera.Size size = camera.getParameters().getPreviewSize();
-                camera.stopPreview();
-                //复用统一的后台线程，随页面销毁一起结束
-                mIoExecutor.execute(() -> {
-                    final int w = size.width;
-                    final int h = size.height;
-                    LogUtils.d(TAG, "preview size " + w + "x" + h);
-                    Bitmap bitmap = ImageUtils.getBitmapFromByte(bytes, w, h);
-                    if (bitmap != null) {
-                        cropImage(ImageUtils.roteBitmap(bitmap));
+        camera.setOneShotPreviewCallback((bytes, source) -> {
+            final Camera.Size size = source.getParameters().getPreviewSize();
+            source.stopPreview();
+            mIoExecutor.execute(() -> {
+                Bitmap cropped = null;
+                try {
+                    Bitmap decoded = ImageUtils.getBitmapFromByte(bytes, size.width, size.height);
+                    if (decoded != null) {
+                        Matrix matrix = new Matrix();
+                        matrix.postRotate(rotation);
+                        Bitmap upright = Bitmap.createBitmap(decoded, 0, 0,
+                                decoded.getWidth(), decoded.getHeight(), matrix, true);
+                        cropped = ImageUtils.cropNormalized(upright, selection);
+                        if (upright != cropped) upright.recycle();
+                        if (decoded != upright) decoded.recycle();
                     }
+                } catch (RuntimeException | OutOfMemoryError error) {
+                    LogUtils.e(TAG, "预览帧裁剪失败", error);
+                }
+                final Bitmap result = cropped;
+                mMainHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (result == null) {
+                        mCameraPreview.setEnabled(true);
+                        mCameraPreview.startPreview();
+                        Toast.makeText(this, R.string.error_image_decode_failed, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    mCropBitmap = result;
+                    FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                            mIdCardCropFly.getWidth(), mIdCardCropFly.getHeight());
+                    params.gravity = Gravity.CENTER;
+                    mCropImageView.setLayoutParams(params);
+                    setCropLayout();
+                    mCropImageView.setImageBitmap(result);
                 });
-            }
-        });
-    }
-
-    /**
-     * 正常拍照后裁剪图片
-     */
-    private void cropImage(Bitmap bitmap) {
-        /*计算扫描框的坐标点*/
-        //16
-        float left = mIvCameraCrop.getLeft();
-        float top = mIdCardCropFly.getTop() + mIvCameraCrop.getTop();
-        float right = mIvCameraCrop.getRight() - left;
-        float bottom = mIvCameraCrop.getBottom() + top;
-
-        /*计算扫描框坐标点占原图坐标点的比例*/
-        float leftProportion = left / mCameraPreview.getWidth();
-        float topProportion = top / mCameraPreview.getHeight();
-        float rightProportion = right / mCameraPreview.getWidth();
-        float bottomProportion = bottom / mCameraPreview.getBottom();
-
-        //系统先自动裁剪
-        mCropBitmap = Bitmap.createBitmap(bitmap,
-                (int) (leftProportion * (float) bitmap.getWidth()),
-                (int) (topProportion * (float) bitmap.getHeight()),
-                (int) ((rightProportion - leftProportion) * (float) bitmap.getWidth()),
-                (int) ((bottomProportion - topProportion) * (float) bitmap.getHeight()));
-
-        //设置显示手动裁剪模式
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                //将手动裁剪区域设置成与扫描框一样大
-                FrameLayout.LayoutParams cropParams = new FrameLayout.LayoutParams(mIdCardCropFly.getWidth(), mIdCardCropFly.getHeight());
-                cropParams.gravity = Gravity.CENTER;
-                mCropImageView.setLayoutParams(cropParams);
-                setCropLayout();
-                mCropImageView.setImageBitmap(mCropBitmap);
-            }
+            });
         });
     }
 
@@ -600,7 +597,7 @@ public class CameraActivity extends AppCompatActivity implements View.OnClickLis
      */
     private void clipImage() {
 
-        mOutputPath = new File(getExternalCacheDir(), System.currentTimeMillis() + "_album.jpg").getPath();
+        mOutputPath = me.blankm.idcardlib.utils.Tools.getPicturePath(this);
 
         if (TextUtils.isEmpty(mOutputPath)) {
             finish();
@@ -609,13 +606,14 @@ public class CameraActivity extends AppCompatActivity implements View.OnClickLis
 
         mProgressHelper.show(R.string.loading_cropping);
         final String outputPath = mOutputPath;
+        final AlbumClipImageView.ClipSnapshot snapshot = mAlbumClipIv.snapshotClip();
         mIoExecutor.execute(() -> {
             boolean success = false;
             FileOutputStream fos = null;
             try {
                 fos = new FileOutputStream(outputPath);
                 //裁剪返回bitmap
-                Bitmap bitmap = createClippedBitmap();
+                Bitmap bitmap = snapshot == null ? null : snapshot.clip();
                 if (bitmap != null) {
                     //身份证照片用 90 质量，平衡识别率和文件大小
                     success = bitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos);
@@ -783,51 +781,31 @@ public class CameraActivity extends AppCompatActivity implements View.OnClickLis
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
-        // 这里针对权限被手动拒绝后进入设置页面重新获取权限后的操作
-        if (isEnterSetting) {
-            boolean isExternalStorage = PermissionChecker.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE) &&
-                    PermissionChecker.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE);
-            if (isExternalStorage) {
-                boolean isCameraPermissionChecker = PermissionChecker.checkSelfPermission(this, Manifest.permission.CAMERA);
-                if (isCameraPermissionChecker) {
-                    init();
-                } else {
-                    showPermissionsDialog(getString(R.string.picture_camera));
-                }
-            } else {
-                showPermissionsDialog(getString(R.string.picture_jurisdiction));
-            }
-            isEnterSetting = false;
+    public void onConfigurationChanged(@NonNull android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (mCameraPreview != null) mCameraPreview.updateRotation();
+        if (mCropImageView != null && mCropBitmap != null) {
+            mCropImageView.post(() -> mCropImageView.setImageBitmap(mCropBitmap));
         }
     }
 
-    /**
-     * 重写权限检查方法，支持 Android 11+ 的兼容性
-     */
     @Override
-    public int checkSelfPermission(String permission) {
-        // Android 11+ 特殊处理存储权限
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (Manifest.permission.WRITE_EXTERNAL_STORAGE.equals(permission) ||
-                    Manifest.permission.READ_EXTERNAL_STORAGE.equals(permission)) {
-                // 如果已授予 MANAGE_EXTERNAL_STORAGE，返回已授予
-                if (Environment.isExternalStorageManager()) {
-                    return PackageManager.PERMISSION_GRANTED;
-                }
-                // 对于 Android 11+，即使没有 MANAGE_EXTERNAL_STORAGE，
-                // 应用自己的私有目录也不需要权限，所以返回已授予
-                return PackageManager.PERMISSION_GRANTED;
+    protected void onResume() {
+        super.onResume();
+        if (isEnterSetting) {
+            isEnterSetting = false;
+            if (PermissionChecker.checkSelfPermission(this, Manifest.permission.CAMERA)) {
+                init();
+            } else {
+                showPermissionsDialog(getString(R.string.picture_camera));
             }
         }
-        return super.checkSelfPermission(permission);
     }
 
     @Override
     protected void onStart() {
         super.onStart();
-        if (mCameraPreview != null) {
+        if (mCameraPreview != null && PermissionChecker.checkSelfPermission(this, Manifest.permission.CAMERA)) {
             mCameraPreview.onStart();
         }
     }

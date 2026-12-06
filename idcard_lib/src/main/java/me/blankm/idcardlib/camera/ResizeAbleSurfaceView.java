@@ -45,17 +45,21 @@ public class ResizeAbleSurfaceView extends SurfaceView {
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        if (-1 == mWidth || -1 == mHeight) {
-            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        int width = MeasureSpec.getSize(widthMeasureSpec);
+        int height = MeasureSpec.getSize(heightMeasureSpec);
+        if (mWidth > 0 && mHeight > 0 && width > 0 && height > 0) {
+            double scale = Math.min(width / (double) mWidth, height / (double) mHeight);
+            setMeasuredDimension(Math.max(1, (int) (mWidth * scale)),
+                    Math.max(1, (int) (mHeight * scale)));
         } else {
-            setMeasuredDimension(mWidth, mHeight);
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec);
         }
     }
 
     public void resize(int width, int height) {
+        if (mWidth == width && mHeight == height) return;
         mWidth = width;
         mHeight = height;
-        getHolder().setFixedSize(width, height);
         requestLayout();
         invalidate();
     }

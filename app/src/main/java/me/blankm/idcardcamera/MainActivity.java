@@ -1,8 +1,6 @@
 package me.blankm.idcardcamera;
 
-import android.Manifest;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Bundle;
@@ -12,19 +10,16 @@ import android.util.Log;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 
 import me.blankm.idcardlib.camera.IDCardCameraSelect;
-import me.blankm.idcardlib.utils.FileUtils;
 import me.blankm.idcardlib.utils.ScreenUtils;
 
 import java.util.List;
+import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -42,7 +37,8 @@ public class MainActivity extends AppCompatActivity {
     private ImageView mIv;
     private TextView mShowPathTv;
 
-    private int type = IDCardCameraSelect.TYPE_IDCARD_FRONT;
+    private static final String STATE_IMAGE_PATHS = "idcard_result_paths";
+    private ArrayList<String> resultPaths;
 
     //后台解码图片，避免阻塞主线程
     private final ExecutorService mIoExecutor = Executors.newSingleThreadExecutor();
@@ -52,8 +48,15 @@ public class MainActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        me.blankm.idcardlib.utils.WindowUtils.applyInsets(this, findViewById(R.id.main_content));
         mIv = findViewById(R.id.iv_front);
         mShowPathTv = findViewById(R.id.show_path_tv);
+        findViewById(R.id.shoot_front).setOnClickListener(this::shootingClick);
+        findViewById(R.id.shoot_back).setOnClickListener(this::backClick);
+        findViewById(R.id.shoot_both).setOnClickListener(this::commonIDCardClick);
+        if (savedInstanceState != null) {
+            showImages(savedInstanceState.getStringArrayList(STATE_IMAGE_PATHS));
+        }
 
 
         if (BuildConfig.DEBUG) {
@@ -65,53 +68,15 @@ public class MainActivity extends AppCompatActivity {
     }
 
     public void shootingClick(View view) {
-        type = IDCardCameraSelect.TYPE_IDCARD_FRONT;
-        // 1. 检查权限
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED
-                || ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
-            // 2. 请求权限
-            ActivityCompat.requestPermissions(this,
-                    new String[]{Manifest.permission.CAMERA},
-                    100);
-        } else {
-            // 已授权，执行相关操作
-            IDCardCameraSelect.create(this).openCamera(IDCardCameraSelect.TYPE_IDCARD_FRONT);
-        }
+        IDCardCameraSelect.create(this).openCamera(IDCardCameraSelect.TYPE_IDCARD_FRONT);
     }
 
     public void backClick(View view) {
-        type = IDCardCameraSelect.TYPE_IDCARD_BACK;
-        // 1. 检查权限
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-                != PackageManager.PERMISSION_GRANTED
-                || ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED
-        ) {
-            // 2. 请求权限
-            ActivityCompat.requestPermissions(this,
-                    new String[]{Manifest.permission.CAMERA},
-                    100);
-        } else {
-            // 已授权，执行相关操作
-            IDCardCameraSelect.create(this).openCamera(IDCardCameraSelect.TYPE_IDCARD_BACK);
-        }
+        IDCardCameraSelect.create(this).openCamera(IDCardCameraSelect.TYPE_IDCARD_BACK);
     }
 
     public void commonIDCardClick(View view) {
-        type = IDCardCameraSelect.TYPE_IDCARD_All;
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
-                != PackageManager.PERMISSION_GRANTED
-                || ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED
-        ) {
-            // 2. 请求权限
-            ActivityCompat.requestPermissions(this,
-                    new String[]{Manifest.permission.CAMERA},
-                    100);
-        } else {
-            // 已授权，执行相关操作
-            IDCardCameraSelect.create(this).openCamera(IDCardCameraSelect.TYPE_IDCARD_All);
-        }
+        IDCardCameraSelect.create(this).openCamera(IDCardCameraSelect.TYPE_IDCARD_All);
     }
 
     @Override
@@ -123,22 +88,37 @@ public class MainActivity extends AppCompatActivity {
             Log.w(TAG, "未取到图片路径");
             return;
         }
-        if (path.size() > 1) {
-            mShowPathTv.setText(("1、" + path.get(0) + "\n" + "2、" + path.get(1)));
+        showImages(path);
+    }
+
+    private void showImages(List<String> paths) {
+        if (paths == null || paths.isEmpty()) return;
+        resultPaths = new ArrayList<>(paths);
+        if (paths.size() > 1) {
+            mShowPathTv.setText(getString(R.string.image_paths_both, paths.get(0), paths.get(1)));
         } else {
-            mShowPathTv.setText(("1、" + path.get(0)));
+            mShowPathTv.setText(getString(R.string.image_path_single, paths.get(0)));
         }
-        //解码放到后台线程，避免大图在主线程解码造成卡顿/OOM
-        final String imagePath = path.get(0);
-        mIoExecutor.execute(() -> {
-            final Bitmap bitmap = decodeSampled(imagePath, mIv.getWidth(), mIv.getHeight());
-            mMainHandler.post(() -> {
-                if (isFinishing() || isDestroyed()) return;
-                if (bitmap != null) {
-                    mIv.setImageBitmap(bitmap);
-                }
+        final String imagePath = paths.get(0);
+        mIv.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            // Read view geometry on the main thread and bound decoding even before the first image layout.
+            final int width = Math.max(1, mIv.getWidth() > 0 ? mIv.getWidth() : ScreenUtils.getScreenWidth(this));
+            final int height = Math.max(1, mIv.getHeight() > 0 ? mIv.getHeight() : ScreenUtils.getScreenHeight(this));
+            mIoExecutor.execute(() -> {
+                final Bitmap bitmap = decodeSampled(imagePath, width, height);
+                mMainHandler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    if (bitmap != null) mIv.setImageBitmap(bitmap);
+                });
             });
         });
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        if (resultPaths != null) state.putStringArrayList(STATE_IMAGE_PATHS, resultPaths);
+        super.onSaveInstanceState(state);
     }
 
     /**
@@ -174,30 +154,7 @@ public class MainActivity extends AppCompatActivity {
         //移除未执行的回调并停止后台线程，避免页面销毁后仍持有 Activity 引用
         mMainHandler.removeCallbacksAndMessages(null);
         mIoExecutor.shutdownNow();
-        FileUtils.clearCache(getApplicationContext());
+        // Returned photos belong to the caller; configuration changes must not delete them.
     }
 
-    // 3. 处理回调
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == 100) {
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                // 权限已授予
-                switch (type) {
-                    case IDCardCameraSelect.TYPE_IDCARD_FRONT:
-                        IDCardCameraSelect.create(this).openCamera(IDCardCameraSelect.TYPE_IDCARD_FRONT);
-                        break;
-                    case IDCardCameraSelect.TYPE_IDCARD_BACK:
-                        IDCardCameraSelect.create(this).openCamera(IDCardCameraSelect.TYPE_IDCARD_BACK);
-                        break;
-                    case IDCardCameraSelect.TYPE_IDCARD_All:
-                        IDCardCameraSelect.create(this).openCamera(IDCardCameraSelect.TYPE_IDCARD_All);
-                        break;
-                }
-            } else {
-                // 权限被拒绝
-            }
-        }
-    }
 }

@@ -4,27 +4,28 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:id="@+id/main_content"
     android:orientation="vertical"
   >
 
     <Button
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:onClick="shootingClick"
-        android:text="正面拍摄" />
+        android:id="@+id/shoot_front"
+        android:text="@string/shoot_front" />
 
     <Button
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:onClick="backClick"
-        android:text="反面拍摄" />
+        android:id="@+id/shoot_back"
+        android:text="@string/shoot_back" />
 
 
     <Button
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:onClick="commonIDCardClick"
-        android:text="身份证正反面拍摄" />
+        android:id="@+id/shoot_both"
+        android:text="@string/shoot_both" />
 
     <TextView
         android:id="@+id/show_path_tv"

@@ -2,6 +2,7 @@ package me.blankm.idcardlib.utils;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -48,14 +49,11 @@ public class PermissionChecker {
         Context applicationContext = context.getApplicationContext();
         Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
         intent.setData(Uri.parse("package:" + applicationContext.getPackageName()));
-        if (!isIntentAvailable(context, intent)) return;
-        applicationContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-    }
-
-    private static boolean isIntentAvailable(Context context, final Intent intent) {
-        return context.getApplicationContext()
-                .getPackageManager()
-                .queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
-                .size() > 0;
+        // Starting an activity is allowed even when package visibility filters queries.
+        try {
+            applicationContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (ActivityNotFoundException | SecurityException error) {
+            LogUtils.e("PermissionChecker", "无法打开应用设置", error);
+        }
     }
 }

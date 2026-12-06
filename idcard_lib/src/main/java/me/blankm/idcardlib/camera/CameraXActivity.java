@@ -6,16 +6,14 @@ import android.Manifest;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
-import android.graphics.Rect;
+import android.graphics.RectF;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Surface;
 import android.view.View;
 import android.view.Window;
-import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -36,6 +34,7 @@ import androidx.camera.core.ImageAnalysis;
 import androidx.camera.core.ImageCapture;
 import androidx.camera.core.ImageCaptureException;
 import androidx.camera.core.Preview;
+import androidx.camera.core.UseCaseGroup;
 import androidx.camera.lifecycle.ProcessCameraProvider;
 import androidx.camera.view.PreviewView;
 import androidx.constraintlayout.widget.ConstraintLayout;
@@ -60,6 +59,8 @@ import me.blankm.idcardlib.utils.PermissionUtils;
 import me.blankm.idcardlib.utils.ProgressDialogHelper;
 import me.blankm.idcardlib.utils.ScreenUtils;
 import me.blankm.idcardlib.utils.Tools;
+import me.blankm.idcardlib.utils.WindowUtils;
+import me.blankm.idcardlib.utils.ImageUtils;
 
 /**
  * 身份证拍照界面（CameraX 实现）
@@ -113,6 +114,10 @@ public class CameraXActivity extends AppCompatActivity {
     //提示的LayoutParams
     private FrameLayout.LayoutParams tipParams;
     private String takePhotoPath;
+    private String reviewPath;
+    private boolean takingPicture;
+    private int boundWidth;
+    private int boundHeight;
 
     //后台线程处理图片解码/裁剪/写盘，避免阻塞主线程
     private final ExecutorService mIoExecutor = Executors.newSingleThreadExecutor();
@@ -125,8 +130,6 @@ public class CameraXActivity extends AppCompatActivity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         supportRequestWindowFeature(Window.FEATURE_NO_TITLE);
-        getWindow().setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN,
-                WindowManager.LayoutParams.FLAG_FULLSCREEN);
         boolean checkPermissionFirst = PermissionUtils.checkPermissionFirst(this, PERMISSION_CODE_FIRST);
         if (checkPermissionFirst) init();
     }
@@ -134,8 +137,13 @@ public class CameraXActivity extends AppCompatActivity {
     /**
      * 权限校验通过后的初始化入口，设置布局、读取拍摄类型参数、依次初始化控件、监听器和相机数据。
      */
+    private boolean initialized;
+
     private void init() {
+        if (initialized) return;
+        initialized = true;
         setContentView(R.layout.activity_camera_x);
+        me.blankm.idcardlib.utils.WindowUtils.applyInsets(this, findViewById(R.id.camera_container));
         mType = getIntent().getIntExtra(IDCardCameraSelect.TAKE_TYPE, 0);
         initView();
         initListener();
@@ -167,101 +175,119 @@ public class CameraXActivity extends AppCompatActivity {
      * 监听事件
      */
     private void initListener() {
-        ibBack.setOnClickListener(v -> {
-            finish();
-        });
-
-        img_picture_cancel.setOnClickListener(v -> {
-            ll_picture_parent.setVisibility(View.GONE);
-            rl_result_picture.setVisibility(View.GONE);
-            ibBack.setVisibility(View.VISIBLE);
-            cameraCaptureButton.setVisibility(View.VISIBLE);
-        });
-
+        ibBack.setOnClickListener(v -> finish());
+        img_picture_cancel.setOnClickListener(v -> resetPreview());
         img_picture_save.setOnClickListener(v -> {
-            //视图坐标必须在主线程读取
-            int[] outLocation = Tools.getViewLocal(viewMask);
-            final Rect rect = new Rect(outLocation[0], outLocation[1],
-                    viewMask.getMeasuredWidth(), viewMask.getMeasuredHeight());
-            final String savePath = getPictureTempPath();
-            final String originPath = takePhotoPath;
-            //显示保存提示
-            mProgressHelper.show(R.string.loading_saving);
-            //解码+裁剪+写盘放到后台线程
-            mIoExecutor.execute(() -> {
-                final boolean saved = Tools.saveBitmap(CameraXActivity.this, originPath, savePath, rect, false);
-                mMainHandler.post(() -> {
-                    mProgressHelper.dismiss();
-                    if (isFinishing() || isDestroyed()) return;
-                    if (saved) {
-                        Tools.deletTempFile(originPath);
-                        mIDCardResult.add(savePath);
-                        //必须用 putStringArrayListExtra，读取侧用的是 getStringArrayListExtra
-                        Intent intent = new Intent();
-                        intent.putStringArrayListExtra(IDCardCameraSelect.IMAGE_PATH, mIDCardResult);
-                        setResult(IDCardCameraSelect.RESULT_CODE, intent);
-                        finish();
-                    } else {
-                        Toast.makeText(getApplicationContext(),
-                                getString(R.string.error_image_save_failed), Toast.LENGTH_SHORT).show();
+            if (reviewPath == null || takingPicture) return;
+            mIDCardResult.add(reviewPath);
+            reviewPath = null;
+            if (mType == IDCardCameraSelect.TYPE_IDCARD_All && mIDCardResult.size() == 1) {
+                curIDCardCamera = 1;
+                settingCameraType();
+                resetPreview();
+            } else {
+                Intent result = new Intent();
+                result.putStringArrayListExtra(IDCardCameraSelect.IMAGE_PATH, mIDCardResult);
+                setResult(IDCardCameraSelect.RESULT_CODE, result);
+                finish();
+            }
+        });
+        cameraCaptureButton.setOnClickListener(v -> capturePhoto());
+    }
+
+    private void resetPreview() {
+        if (reviewPath != null) new File(reviewPath).delete();
+        reviewPath = null;
+        imgPicture.setImageDrawable(null);
+        ll_picture_parent.setVisibility(View.GONE);
+        rl_result_picture.setVisibility(View.GONE);
+        ibBack.setVisibility(View.VISIBLE);
+        cameraCaptureButton.setVisibility(View.VISIBLE);
+        viewMask.setVisibility(View.VISIBLE);
+        bindCameraUseCases();
+    }
+
+    private void capturePhoto() {
+        if (imageCapture == null || takingPicture) return;
+        final RectF selection = WindowUtils.normalizedSelection(viewFinder, viewMask);
+        if (selection == null) return;
+        // Front preview is mirrored, while the saved JPEG is not.
+        if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
+            float left = selection.left;
+            selection.left = 1 - selection.right;
+            selection.right = 1 - left;
+        }
+        takingPicture = true;
+        cameraCaptureButton.setEnabled(false);
+        final String rawPath = getPictureTempPath();
+        final String outputPath = Tools.getPicturePath(this);
+        takePhotoPath = rawPath;
+        imageCapture.takePicture(new ImageCapture.OutputFileOptions.Builder(new File(rawPath)).build(),
+                ContextCompat.getMainExecutor(this), new ImageCapture.OnImageSavedCallback() {
+                    @Override
+                    public void onImageSaved(@NonNull ImageCapture.OutputFileResults output) {
+                        if (isFinishing() || isDestroyed()) {
+                            new File(rawPath).delete();
+                            return;
+                        }
+                        mProgressHelper.show(R.string.loading_processing);
+                        mIoExecutor.execute(() -> {
+                            Bitmap processed = null;
+                            boolean success = false;
+                            try {
+                                Bitmap upright = ImageUtils.decodeUpright(rawPath, 4096);
+                                processed = ImageUtils.cropNormalized(upright, selection);
+                                if (upright != null && upright != processed) upright.recycle();
+                                success = processed != null && ImageUtils.save(processed,
+                                        outputPath, Bitmap.CompressFormat.JPEG);
+                            } catch (RuntimeException | OutOfMemoryError error) {
+                                LogUtils.e(TAG, "处理拍照图片失败", error);
+                            }
+                            final Bitmap cropped = processed;
+                            final boolean saved = success;
+                            new File(rawPath).delete();
+                            if (isFinishing() || isDestroyed()) {
+                                new File(outputPath).delete();
+                                return;
+                            }
+                            mMainHandler.post(() -> {
+                                mProgressHelper.dismiss();
+                                takingPicture = false;
+                                cameraCaptureButton.setEnabled(true);
+                                if (isFinishing() || isDestroyed()) {
+                                    new File(outputPath).delete();
+                                    return;
+                                }
+                                if (saved) {
+                                    reviewPath = outputPath;
+                                    imgPicture.setImageBitmap(cropped);
+                                    viewMask.setVisibility(View.GONE);
+                                    cameraCaptureButton.setVisibility(View.GONE);
+                                    ll_picture_parent.setVisibility(View.VISIBLE);
+                                    rl_result_picture.setVisibility(View.VISIBLE);
+                                } else {
+                                    new File(outputPath).delete();
+                                    bindCameraUseCases();
+                                    Toast.makeText(CameraXActivity.this, R.string.error_image_save_failed,
+                                            Toast.LENGTH_SHORT).show();
+                                }
+                            });
+                        });
+                    }
+
+                    @Override
+                    public void onError(@NonNull ImageCaptureException error) {
+                        new File(rawPath).delete();
+                        takingPicture = false;
+                        if (!isFinishing() && !isDestroyed()) {
+                            cameraCaptureButton.setEnabled(true);
+                            bindCameraUseCases();
+                            Toast.makeText(CameraXActivity.this, R.string.error_camera_unavailable,
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                        LogUtils.e(TAG, "拍照失败", error);
                     }
                 });
-            });
-        });
-
-        cameraCaptureButton.setOnClickListener(v -> {
-            // 保证相机可用
-            if (imageCapture == null)
-                return;
-
-            takePhotoPath = getPictureTempPath();
-
-            LogUtils.d(TAG, "拍照输出路径: " + takePhotoPath);
-
-
-            ImageCapture.OutputFileOptions outputOptions = new ImageCapture.OutputFileOptions.Builder(new File(takePhotoPath)).build();
-
-            //  设置图像捕获监听器，在拍照后触发
-            imageCapture.takePicture(
-                    outputOptions,
-                    ContextCompat.getMainExecutor(this),
-                    new ImageCapture.OnImageSavedCallback() {
-                        @Override
-                        public void onImageSaved(@NonNull ImageCapture.OutputFileResults outputFileResults) {
-                            ibBack.setVisibility(View.GONE);
-                            cameraCaptureButton.setVisibility(View.GONE);
-                            rl_result_picture.setVisibility(View.VISIBLE);
-                            ll_picture_parent.setVisibility(View.VISIBLE);
-                            //显示处理提示
-                            mProgressHelper.show(R.string.loading_processing);
-                            //本回调运行在主线程，解码与裁剪需切到后台线程
-                            final String photoPath = takePhotoPath;
-                            mIoExecutor.execute(() -> {
-                                final Bitmap bitmap =
-                                        Tools.bitmapClip(CameraXActivity.this, photoPath, false);
-                                mMainHandler.post(() -> {
-                                    mProgressHelper.dismiss();
-                                    if (isFinishing() || isDestroyed()) return;
-                                    if (bitmap != null) {
-                                        imgPicture.setImageBitmap(bitmap);
-                                    } else {
-                                        Toast.makeText(getApplicationContext(),
-                                                getString(R.string.error_image_decode_failed), Toast.LENGTH_SHORT).show();
-                                    }
-                                });
-                            });
-                        }
-
-                        @Override
-                        public void onError(@NonNull ImageCaptureException exception) {
-                            LogUtils.e(TAG, "拍照失败", exception);
-                            if (!isFinishing()) {
-                                Toast.makeText(getApplicationContext(),
-                                        getString(R.string.error_camera_unavailable), Toast.LENGTH_SHORT).show();
-                            }
-                        }
-                    });
-        });
     }
 
     /**
@@ -269,29 +295,25 @@ public class CameraXActivity extends AppCompatActivity {
      * <p>需在 {@code viewFinder.post} 回调中执行，以确保 Display 已就绪。
      */
     private void initData() {
-        Tools.reflectPreviewRatio(viewFinder, Tools.aspectRatio(this));
-        viewFinder.post(new Runnable() {
-            @Override
-            public void run() {
-                displayId = viewFinder.getDisplay().getDisplayId();
-
-                // Build UI controls
-                updateCameraUi();
-
-                // Set up the camera and its use cases
-                setUpCamera();
+        viewFinder.setScaleType(PreviewView.ScaleType.FILL_CENTER);
+        viewFinder.setImplementationMode(PreviewView.ImplementationMode.COMPATIBLE);
+        viewFinder.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            int availableHeight = Math.max(1, v.getHeight() - ScreenUtils.dip2px(this, 200));
+            int width = Math.max(1, Math.min(v.getWidth() - ScreenUtils.dip2px(this, 40),
+                    Math.round(availableHeight * 1.6f)));
+            ConstraintLayout.LayoutParams params = (ConstraintLayout.LayoutParams) viewMask.getLayoutParams();
+            int height = Math.max(1, Math.round(width / 1.6f));
+            if (params.width != width || params.height != height) {
+                params.width = width;
+                params.height = height;
+                viewMask.setLayoutParams(params);
             }
+            if (v.getWidth() != boundWidth || v.getHeight() != boundHeight) bindCameraUseCases();
         });
-
-
+        viewFinder.post(this::setUpCamera);
         tipParams = (FrameLayout.LayoutParams) textTips.getLayoutParams();
-        textTips.setText(R.string.idcard_positive_reverse_tip_str);
-        textTips.setLayoutParams(tipParams);
-
         settingCameraType();
-
     }
-
 
     /**
      * 根据当前拍摄状态（{@code curIDCardCamera} 和 {@code mType}）切换扫描框图标和提示文字位置，
@@ -365,6 +387,7 @@ public class CameraXActivity extends AppCompatActivity {
         cameraProviderFuture.addListener(new Runnable() {
             @Override
             public void run() {
+                if (isFinishing() || isDestroyed()) return;
                 // CameraProvider
                 try {
                     cameraProvider = cameraProviderFuture.get();
@@ -403,8 +426,14 @@ public class CameraXActivity extends AppCompatActivity {
      * 声明和绑定预览，捕获和分析用例
      */
     private void bindCameraUseCases() {
-        // Get screen metrics used to setup camera for full screen resolution
-        int screenAspectRatio = Tools.aspectRatio(this);
+        if (cameraProvider == null || takingPicture || reviewPath != null
+                || isFinishing() || isDestroyed() || viewFinder.getViewPort() == null) return;
+        boundWidth = viewFinder.getWidth();
+        boundHeight = viewFinder.getHeight();
+        // Bind capture and preview to the same viewport so their normalized coordinates agree.
+        int screenAspectRatio = viewFinder.getWidth() * 1.0 / viewFinder.getHeight() > 1.5
+                || viewFinder.getHeight() * 1.0 / viewFinder.getWidth() > 1.5
+                ? androidx.camera.core.AspectRatio.RATIO_16_9 : androidx.camera.core.AspectRatio.RATIO_4_3;
         LogUtils.d(TAG, "Preview aspect ratio: " + screenAspectRatio);
         int rotation = viewFinder.getDisplay() == null ? Surface.ROTATION_0 : viewFinder.getDisplay().getRotation();
         if (cameraProvider == null) {
@@ -430,6 +459,7 @@ public class CameraXActivity extends AppCompatActivity {
                 .build();
 
         // Must unbind the use-cases before rebinding them
+        if (camera != null) camera.getCameraInfo().getCameraState().removeObservers(this);
         cameraProvider.unbindAll();
 
         // ImageAnalysis 指定分辨率
@@ -451,8 +481,10 @@ public class CameraXActivity extends AppCompatActivity {
 //            camera = cameraProvider.bindToLifecycle(
 //                    this, cameraSelector, preview, imageCapture, imageAnalyzer);
 
-            camera = cameraProvider.bindToLifecycle(
-                    this, cameraSelector, preview, imageCapture);
+            UseCaseGroup group = new UseCaseGroup.Builder()
+                    .setViewPort(viewFinder.getViewPort())
+                    .addUseCase(preview).addUseCase(imageCapture).build();
+            camera = cameraProvider.bindToLifecycle(this, cameraSelector, group);
 
             // Attach the viewfinder's surface provider to preview use case
             preview.setSurfaceProvider(viewFinder.getSurfaceProvider());
@@ -613,6 +645,25 @@ public class CameraXActivity extends AppCompatActivity {
 
 
     @Override
+    public void onConfigurationChanged(@NonNull android.content.res.Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (viewFinder != null) viewFinder.post(this::bindCameraUseCases);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (isEnterSetting) {
+            isEnterSetting = false;
+            if (PermissionChecker.checkSelfPermission(this, Manifest.permission.CAMERA)) {
+                init();
+            } else {
+                showPermissionsDialog(getString(R.string.picture_camera));
+            }
+        }
+    }
+
+    @Override
     protected void onDestroy() {
         super.onDestroy();
         //移除未执行的回调并停止后台线程，避免页面销毁后仍持有 Activity 引用
@@ -622,6 +673,7 @@ public class CameraXActivity extends AppCompatActivity {
         if (mProgressHelper != null) {
             mProgressHelper.dismiss();
         }
+        if (reviewPath != null) new File(reviewPath).delete();
         //清理 Bitmap 复用池，释放内存
         BitmapPool.get().clear();
         //拒绝权限或预览尚未就绪时 cameraProvider 仍为 null，此处必须判空
@@ -640,8 +692,9 @@ public class CameraXActivity extends AppCompatActivity {
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        boolean isPermissions = true;
-        for (int i = 0; i < permissions.length; i++) {
+        if (requestCode != PERMISSION_CODE_FIRST) return;
+        boolean isPermissions = grantResults.length > 0;
+        for (int i = 0; i < grantResults.length; i++) {
             if (grantResults[i] == PackageManager.PERMISSION_DENIED) {
                 isPermissions = false;
                 if (!ActivityCompat.shouldShowRequestPermissionRationale(this, permissions[i])) {
@@ -700,24 +753,5 @@ public class CameraXActivity extends AppCompatActivity {
         dialog.show();
     }
 
-    /**
-     * 重写权限检查方法，支持 Android 11+ 的兼容性
-     */
-    @Override
-    public int checkSelfPermission(String permission) {
-        // Android 11+ 特殊处理存储权限
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (Manifest.permission.WRITE_EXTERNAL_STORAGE.equals(permission) ||
-                    Manifest.permission.READ_EXTERNAL_STORAGE.equals(permission)) {
-                // 如果已授予 MANAGE_EXTERNAL_STORAGE，返回已授予
-                if (Environment.isExternalStorageManager()) {
-                    return PackageManager.PERMISSION_GRANTED;
-                }
-                // 对于 Android 11+，即使没有 MANAGE_EXTERNAL_STORAGE，
-                // 应用自己的私有目录也不需要权限，所以返回已授予
-                return PackageManager.PERMISSION_GRANTED;
-            }
-        }
-        return super.checkSelfPermission(permission);
-    }
+
 }

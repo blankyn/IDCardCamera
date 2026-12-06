@@ -16,137 +16,90 @@
 
 package me.blankm.idcardlib.camera;
 
-import android.annotation.SuppressLint;
 import android.hardware.Camera;
-import android.os.AsyncTask;
-import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.lang.ref.WeakReference;
+
 import me.blankm.idcardlib.utils.LogUtils;
 
-import java.util.ArrayList;
-import java.util.Collection;
-import java.util.concurrent.RejectedExecutionException;
-
-/**
- * 自动对焦，定时对焦方式实现
- */
+/** Periodic focus for cameras in AUTO or MACRO mode. Call stop before releasing the camera. */
 public class AutoFocusManager implements Camera.AutoFocusCallback {
-
     private static final String TAG = AutoFocusManager.class.getSimpleName();
-
     private static final long AUTO_FOCUS_INTERVAL_MS = 2000L;
-    private static final Collection<String> FOCUS_MODES_CALLING_AF;
 
-    static {
-        FOCUS_MODES_CALLING_AF = new ArrayList<String>(2);
-        FOCUS_MODES_CALLING_AF.add(Camera.Parameters.FOCUS_MODE_AUTO);
-        FOCUS_MODES_CALLING_AF.add(Camera.Parameters.FOCUS_MODE_MACRO);
-    }
-
-    private final boolean            useAutoFocus;
     private final Camera camera;
-    private       boolean            stopped;
-    private       boolean            focusing;
-    private AsyncTask<?, ?, ?> outstandingTask;
+    private final boolean useAutoFocus;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable focusTask = new FocusTask(this);
+    private boolean stopped;
+    private boolean focusing;
+    private boolean scheduled;
 
-    /**
-     * 构造函数，初始化相机引用（实际从未被调用）。
-     */
     public AutoFocusManager(Camera camera) {
         this.camera = camera;
-        String currentFocusMode = camera.getParameters().getFocusMode();
-        useAutoFocus = FOCUS_MODES_CALLING_AF.contains(currentFocusMode);
-        //  Log.i(TAG, "Current focus mode '" + currentFocusMode + "'; use auto focus? " + useAutoFocus);
+        String mode = camera.getParameters().getFocusMode();
+        useAutoFocus = Camera.Parameters.FOCUS_MODE_AUTO.equals(mode)
+                || Camera.Parameters.FOCUS_MODE_MACRO.equals(mode);
         start();
     }
 
     @Override
-    public synchronized void onAutoFocus(boolean success, Camera theCamera) {
+    public synchronized void onAutoFocus(boolean success, Camera source) {
         focusing = false;
-        autoFocusAgainLater();
+        if (!stopped) schedule(AUTO_FOCUS_INTERVAL_MS);
     }
 
-    @SuppressLint("NewApi")
-    /**
-     * 延迟重新对焦（实际不可达）。
-     */
-    private synchronized void autoFocusAgainLater() {
-        if (!stopped && outstandingTask == null) {
-            AutoFocusTask newTask = new AutoFocusTask();
-            try {
-                if (Build.VERSION.SDK_INT >= 11) {
-                    newTask.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
-                } else {
-                    newTask.execute();
-                }
-                outstandingTask = newTask;
-            } catch (RejectedExecutionException ree) {
-                LogUtils.w(TAG, "请求自动对焦失败: " + ree);
-            }
-        }
-    }
-
-    /**
-     * 启动自动对焦（实际不可达）。
-     */
+    /** Start or resume focus; all focus requests execute on the main looper. */
     public synchronized void start() {
-        if (useAutoFocus) {
-            outstandingTask = null;
-            if (!stopped && !focusing) {
-                try {
-                    camera.autoFocus(this);
-                    LogUtils.d(TAG, "自动对焦");
-                    focusing = true;
-                } catch (RuntimeException re) {
-                    // Have heard RuntimeException reported in Android 4.0.x+;
-                    // continue?
-                    LogUtils.w(TAG, "对焦异常: " + re);
-                    // Try again later to keep cycle going
-                    autoFocusAgainLater();
-                }
-            }
+        stopped = false;
+        if (!focusing) schedule(0);
+    }
+
+    private void schedule(long delay) {
+        if (!useAutoFocus || stopped || scheduled) return;
+        scheduled = handler.postDelayed(focusTask, delay);
+    }
+
+    private synchronized void focus() {
+        scheduled = false;
+        if (stopped || focusing || !useAutoFocus) return;
+        try {
+            focusing = true;
+            camera.autoFocus(this);
+        } catch (RuntimeException error) {
+            focusing = false;
+            LogUtils.w(TAG, "请求自动对焦失败: " + error);
+            schedule(AUTO_FOCUS_INTERVAL_MS);
         }
     }
 
-    /**
-     * 取消未完成的对焦任务（实际不可达）。
-     */
-    private synchronized void cancelOutstandingTask() {
-        if (outstandingTask != null) {
-            if (outstandingTask.getStatus() != AsyncTask.Status.FINISHED) {
-                outstandingTask.cancel(true);
-            }
-            outstandingTask = null;
-        }
-    }
-
-    /**
-     * 停止自动对焦（实际不可达）。
-     */
+    /** Cancel queued focus requests; late callbacks cannot restart a stopped manager. */
     public synchronized void stop() {
         stopped = true;
+        focusing = false;
+        scheduled = false;
+        handler.removeCallbacks(focusTask);
         if (useAutoFocus) {
-            cancelOutstandingTask();
-            // Doesn't hurt to call this even if not focusing
             try {
                 camera.cancelAutoFocus();
-            } catch (RuntimeException re) {
-                // Have heard RuntimeException reported in Android 4.0.x+;
-                // continue?
-                LogUtils.w(TAG, "取消对焦异常: " + re);
+            } catch (RuntimeException error) {
+                LogUtils.w(TAG, "取消对焦失败: " + error);
             }
         }
     }
 
-    private final class AutoFocusTask extends AsyncTask<Object, Object, Object> {
-        @Override
-        protected Object doInBackground(Object... voids) {
-            try {
-                Thread.sleep(AUTO_FOCUS_INTERVAL_MS);
-            } catch (InterruptedException e) {
-            }
-            start();
-            return null;
+    private static final class FocusTask implements Runnable {
+        private final WeakReference<AutoFocusManager> manager;
+
+        FocusTask(AutoFocusManager manager) {
+            this.manager = new WeakReference<>(manager);
+        }
+
+        @Override public void run() {
+            AutoFocusManager owner = manager.get();
+            if (owner != null) owner.focus();
         }
     }
-
 }

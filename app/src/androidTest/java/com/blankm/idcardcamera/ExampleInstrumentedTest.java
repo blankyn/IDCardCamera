@@ -22,6 +22,6 @@ public class ExampleInstrumentedTest {
         // Context of the app under test.
         Context appContext = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
-        assertEquals("com.dsy.idcardcamera", appContext.getPackageName());
+        assertEquals(me.blankm.idcardcamera.BuildConfig.APPLICATION_ID, appContext.getPackageName());
     }
 }

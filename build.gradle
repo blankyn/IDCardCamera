@@ -5,24 +5,14 @@
 
 
 buildscript {
-    ext.kotlin_version = '1.5.20'
     repositories {
-//        google()
-//        jcenter()
-//        mavenCentral()
-//        maven { url 'https://jitpack.io' }
-
-        maven { url 'https://maven.aliyun.com/repository/public'}
-        maven { url 'https://maven.aliyun.com/repository/releases'}
-        maven { url 'https://maven.aliyun.com/repository/google'}
-        maven { url 'https://maven.aliyun.com/repository/central'}
-        maven { url 'https://maven.aliyun.com/repository/gradle-plugin'}
         google()
+        mavenCentral()
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/central' }
     }
     dependencies {
-//        classpath 'com.android.tools.build:gradle:7.4.2'
-        classpath 'com.android.tools.build:gradle:7.4.2'
-        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
+        classpath 'com.android.tools.build:gradle:8.13.0'
         // NOTE: Do not place your application dependencies here; they belong
         // in the individual module build.gradle files
     }
@@ -30,17 +20,10 @@ buildscript {
 
 allprojects {
     repositories {
-//        google()
-//        jcenter()
-//        mavenCentral()
-//        maven { url 'https://jitpack.io' }
-        maven { url 'https://maven.aliyun.com/repository/public'}
-        maven{ url 'https://maven.aliyun.com/repository/spring/'}
-        maven { url 'https://maven.aliyun.com/repository/releases'}
-        maven { url 'https://maven.aliyun.com/repository/google'}
-        maven { url 'https://maven.aliyun.com/repository/central'}
-        maven { url 'https://maven.aliyun.com/repository/gradle-plugin'}
         google()
+        mavenCentral()
+        maven { url 'https://maven.aliyun.com/repository/google' }
+        maven { url 'https://maven.aliyun.com/repository/central' }
     }
 }
 
@@ -50,7 +33,7 @@ task clean(type: Delete) {
 
 ext {
     minSdkVersion = 21
-    targetSdkVersion = 29
-    compileSdkVersion = 33
-    buildToolsVersion = "30.0.2"
+    targetSdkVersion = 36
+    compileSdkVersion = 36
+    cameraXVersion = "1.4.2"
 }

@@ -20,6 +20,43 @@
 
 
 
+### Android 16 适配（当前源码）
+
+- 保留 `minSdk 21`，示例 App 使用本地 `:idcard_lib`，`compileSdk/targetSdk` 为 36。
+- `openCamera(int)`、`takePhoto(int)`、请求码和 `getImagePath(Intent)` 接口保持兼容。
+- 拍照只申请相机权限；相册使用系统 Photo Picker，不可用时自动回退到文档选择器。
+- 返回的图片路径位于应用专属目录，不会自动保存到公共相册；需要长期使用时由宿主自行管理文件。
+- CameraX 固定为支持 API 21 的稳定版 1.4.2，AppCompat 与 CameraX 由模块声明依赖。
+- 构建使用 AGP 8.13.0、Gradle 8.13、JDK 17 或更高版本，需安装 Android SDK 36。
+
+```sh
+JAVA_HOME="/Volumes/software/android-studio/Android Studio.app/Contents/jbr/Contents/Home" \
+GRADLE_USER_HOME=/Volumes/software/android-studio/.gradle \
+./gradlew :idcard_lib:assembleDebug :app:assembleDebug :idcard_lib:testDebugUnitTest --offline
+```
+
+运行时需回归 API 21 与 Android 16：首次授权、拒绝后从设置返回、单面/双面拍摄、相册选图、
+横竖屏、分屏、折叠屏、导航手势和后台恢复。编译成功不能替代设备上的相机与裁剪验证。
+
+### Android 16 模拟器回归
+
+先启动 API 36 ARM64 模拟器，后置相机配置为 `virtualscene`。本机创建的 AVD 名称为
+`idcard_api36_regression`。使用 JDK 17 或更高版本构建测试包，然后指定模拟器序列号运行：
+
+```sh
+GRADLE_USER_HOME=/Volumes/software/android-studio/.gradle \
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --offline
+python3 scripts/run-android16-regression.py --serial emulator-5556
+```
+
+脚本只接受 API 36 的 `emulator-*` 设备，每个用例会清理示例 App 的数据以隔离权限和历史结果。
+覆盖旧 Camera / CameraX 的拒绝授权后设置返回、双面连续拍摄、横竖屏和后台恢复，
+以及相册裁剪、相册双面内容顺序和结果页重建。测试图片自动生成，不包含个人信息。
+结果、截图、logcat 和生成图片保存到 `build/reports/android16-regression/`。
+
+示例 App 不再在 `onDestroy()` 清空图片目录，避免旋转或后台重建时误删返回的照片；
+结果路径通过 `savedInstanceState` 恢复，文件生命周期由调用方管理。
+
 ### 初始化
 
 #### Step 1. 添加 JitPack 仓库

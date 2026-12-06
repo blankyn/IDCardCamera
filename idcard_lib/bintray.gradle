@@ -119,7 +119,7 @@ publishing {
 
                 withXml {
                     def dependenciesNode = asNode().appendNode("dependencies")
-                    configurations.implementation.allDependencies.forEach() {
+                    (configurations.api.allDependencies + configurations.implementation.allDependencies).unique().forEach() {
                         Dependency dependency ->
                             if (dependency.version != "unspecified" && dependency.name != "unspecified") {
                                 def dependencyNode = dependenciesNode.appendNode('dependency')

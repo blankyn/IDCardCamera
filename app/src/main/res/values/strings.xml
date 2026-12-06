@@ -1,3 +1,8 @@
 <resources>
     <string name="app_name">IDCardCamera</string>
+    <string name="shoot_front">正面拍摄</string>
+    <string name="shoot_back">反面拍摄</string>
+    <string name="shoot_both">身份证正反面拍摄</string>
+    <string name="image_path_single">1、%1$s</string>
+    <string name="image_paths_both">1、%1$s\n2、%2$s</string>
 </resources>

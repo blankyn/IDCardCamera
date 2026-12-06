@@ -1,22 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:dist="http://schemas.android.com/apk/distribution"
-    xmlns:tools="http://schemas.android.com/tools"
-    package="me.blankm.idcardlib">
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Enable instant app support -->
     <dist:module dist:instant="true" />
 
     <!-- Declare features -->
     <uses-feature
-        android:name="android.hardware.camera"
+        android:name="android.hardware.camera.any"
         android:required="true" />
+
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <!-- Declare permissions -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FLASHLIGHT" />
-    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
 
 
 
@@ -24,17 +23,17 @@
 
     <uses-feature
         android:name="android.hardware.camera.autofocus"
-        android:required="true" />
+        android:required="false" />
 
 
     <application>
         <activity
             android:name=".camera.CameraXActivity"
-            android:configChanges="keyboardHidden|orientation|screenSize"
+            android:exported="false"
+            android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
             android:hardwareAccelerated="true"
             android:resizeableActivity="true"
             android:rotationAnimation="seamless"
-            android:screenOrientation="portrait"
             android:theme="@style/IdCard_AppTheme">
             <!-- Declare notch support  刘海屏-->
 <!--            <meta-data-->
@@ -44,8 +43,8 @@
 
         <activity
             android:name=".camera.CameraActivity"
-            android:configChanges="keyboardHidden|orientation|screenSize"
-            android:screenOrientation="portrait"
+            android:exported="false"
+            android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
             android:theme="@style/Theme.AppCompat.NoActionBar" />
     </application>
 

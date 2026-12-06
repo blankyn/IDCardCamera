@@ -32,7 +32,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center_vertical"
-            android:layout_marginLeft="32dp"
+            android:layout_marginStart="32dp"
             android:text="@string/idcard_positive_reverse_tip_str"
             android:textColor="#73000000"
             android:textSize="15sp" />
@@ -41,8 +41,7 @@
 
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="125dp"
-        android:layout_alignParentBottom="true">
+        android:layout_height="125dp">
 
         <ImageView
             android:layout_width="wrap_content"

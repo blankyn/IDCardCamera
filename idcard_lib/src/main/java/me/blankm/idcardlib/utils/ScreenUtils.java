@@ -1,7 +1,7 @@
 package me.blankm.idcardlib.utils;
 
 import android.content.Context;
-import android.content.res.Resources;
+import androidx.core.view.WindowInsetsCompat;
 
 /**
  * 屏幕相关工具类
@@ -37,32 +37,15 @@ public class ScreenUtils {
     }
 
     /**
-     * 获取状态栏高度
+     * 当前窗口的状态栏高度。非 Activity Context 或窗口尚未附着时返回 0。
+     * 布局避让应通过 WindowInsets 监听处理，不应缓存此值。
      */
     public static int getStatusBarHeight(Context context) {
-//        int result = 0;
-//        int resourceId = context.getResources().getIdentifier("status_bar_height", "dimen", "android");
-//        if (resourceId > 0) {
-//            result = context.getResources().getDimensionPixelSize(resourceId);
-//        }
-//        return result == 0 ? dip2px(context, 25) : result;
-        Resources resources = context.getResources();
-        int resourceId = resources.getIdentifier("status_bar_height", "dimen", "android");
-        return resources.getDimensionPixelSize(resourceId);
-
-
+        return WindowUtils.getBarInsets(context, WindowInsetsCompat.Type.statusBars()).top;
     }
 
-    /**
-     * 获取导航栏高度
-     */
+    /** 当前窗口底部导航栏高度；侧边导航栏不计入底部高度。 */
     public static int getNavBarHeight(Context context) {
-        Resources res = context.getResources();
-        int resourceId = res.getIdentifier("navigation_bar_height", "dimen", "android");
-        if (resourceId != 0) {
-            return res.getDimensionPixelSize(resourceId);
-        } else {
-            return 0;
-        }
+        return WindowUtils.getBarInsets(context, WindowInsetsCompat.Type.navigationBars()).bottom;
     }
 }

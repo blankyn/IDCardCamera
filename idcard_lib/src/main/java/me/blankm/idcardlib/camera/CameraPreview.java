@@ -1,13 +1,11 @@
 package me.blankm.idcardlib.camera;
 
 import android.content.Context;
-import android.content.res.Configuration;
 import android.hardware.Camera;
 import android.util.AttributeSet;
 import me.blankm.idcardlib.utils.LogUtils;
 import android.view.SurfaceHolder;
 
-import me.blankm.idcardlib.utils.ScreenUtils;
 
 import java.util.List;
 
@@ -74,55 +72,54 @@ public class CameraPreview extends ResizeAbleSurfaceView implements SurfaceHolde
      * <p>选择与 View 尺寸最接近的预览分辨率，竖屏时旋转 90 度。
      * 启动失败时会重试一次降级配置（无最优预览尺寸）。
      */
+    private int previewRotation;
+    private int captureRotation;
+    private boolean frontCamera;
+
+    public int getCaptureRotation() { return captureRotation; }
+    public boolean isFrontCamera() { return frontCamera; }
+
+    public int getPreviewRotation() { return previewRotation; }
+    public Camera getActiveCamera() { return camera; }
+
     public void surfaceCreated(SurfaceHolder holder) {
+        if (camera != null) return;
         camera = CameraUtils.openCamera();
-        if (camera != null) {
-            try {
-                //此处注意需要减去状态栏和导航栏高度，以免摄像头变形
-                int height = ScreenUtils.getScreenHeight(mContext)
-                        - ScreenUtils.getStatusBarHeight(mContext)
-                        - ScreenUtils.getNavBarHeight(mContext)
-                        ;
-                resize(ScreenUtils.getScreenWidth(mContext), height);
-                camera.setPreviewDisplay(holder);
-                Camera.Parameters parameters = camera.getParameters();
-                if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT) {
-                    //竖屏拍照时，需要设置旋转90度，否者看到的相机预览方向和界面方向不相同
-                    camera.setDisplayOrientation(90);
-                    //设置将保存的图片旋转90°（竖着拍摄的时候）
-                    parameters.setRotation(90);
-                } else {
-                    camera.setDisplayOrientation(0);
-                    parameters.setRotation(0);
-                }
-                camera.setParameters(parameters);
-                camera.startPreview();
+        if (camera == null) return;
+        try {
+            camera.setPreviewDisplay(holder);
+            updateRotation();
+            startPreview();
+        } catch (Exception e) {
+            LogUtils.e(TAG, "相机预览初始化失败", e);
+            release();
+        }
+    }
 
-
-                focus();//首次对焦
-                LogUtils.d(TAG, "camera preview: width " + this.getWidth());
-                LogUtils.d(TAG, "camera preview: height " + this.getHeight());
-            } catch (Exception e) {
-                LogUtils.w(TAG, "相机预览设置失败: " + e.getMessage());
-                try {
-                    Camera.Parameters parameters = camera.getParameters();
-                    if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT) {
-                        //竖屏拍照时，需要设置旋转90度，否者看到的相机预览方向和界面方向不相同
-                        camera.setDisplayOrientation(90);
-                        parameters.setRotation(90);
-                    } else {
-                        camera.setDisplayOrientation(0);
-                        parameters.setRotation(0);
-                    }
-                    camera.setParameters(parameters);
-                    camera.startPreview();
-                    focus();//首次对焦
-                    //mAutoFocusManager = new AutoFocusManager(camera);//定时对焦
-                } catch (Exception e1) {
-                    LogUtils.e(TAG, "相机预览重试失败", e);
-                    camera = null;
-                }
-            }
+    public void updateRotation() {
+        if (camera == null || getDisplay() == null || !isEnabled()) return;
+        try {
+            int degrees = getDisplay().getRotation() * 90;
+            Camera.CameraInfo info = new Camera.CameraInfo();
+            Camera.getCameraInfo(CameraUtils.getCameraId(), info);
+            frontCamera = info.facing == Camera.CameraInfo.CAMERA_FACING_FRONT;
+            captureRotation = frontCamera ? (info.orientation + degrees) % 360
+                    : (info.orientation - degrees + 360) % 360;
+            previewRotation = frontCamera
+                    ? (360 - (info.orientation + degrees) % 360) % 360
+                    : (info.orientation - degrees + 360) % 360;
+            camera.stopPreview();
+            camera.setDisplayOrientation(previewRotation);
+            Camera.Parameters parameters = camera.getParameters();
+            Camera.Size size = parameters.getPreviewSize();
+            if (previewRotation == 90 || previewRotation == 270) resize(size.height, size.width);
+            else resize(size.width, size.height);
+            // The preview frame is rotated explicitly by the capture path.
+            parameters.setRotation(previewRotation);
+            camera.setParameters(parameters);
+            camera.startPreview();
+        } catch (RuntimeException e) {
+            LogUtils.w(TAG, "更新相机方向失败: " + e);
         }
     }
 
@@ -174,17 +171,16 @@ public class CameraPreview extends ResizeAbleSurfaceView implements SurfaceHolde
 
     /**
      * Surface 尺寸变化时的回调。
-     * <p>因为 Activity 已设置固定屏幕方向，实际不会触发。
+     * <p>大屏设备可能忽略方向锁定，需要同步更新预览方向。
      */
     public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
-        //因为设置了固定屏幕方向，所以在实际使用中不会触发这个方法
+        updateRotation();
     }
 
     /**
      * Surface 销毁时释放相机资源。
      */
     public void surfaceDestroyed(SurfaceHolder holder) {
-        holder.removeCallback(this);
         //回收释放资源
         release();
     }
@@ -194,9 +190,13 @@ public class CameraPreview extends ResizeAbleSurfaceView implements SurfaceHolde
      */
     private void release() {
         if (camera != null) {
-            camera.setPreviewCallback(null);
-            camera.stopPreview();
-            camera.release();
+            try {
+                camera.setPreviewCallback(null);
+                camera.stopPreview();
+                camera.release();
+            } catch (RuntimeException e) {
+                LogUtils.w(TAG, "释放相机失败: " + e);
+            }
             camera = null;
             if (mAutoFocusManager != null) {
                 mAutoFocusManager.stop();
@@ -258,9 +258,8 @@ public class CameraPreview extends ResizeAbleSurfaceView implements SurfaceHolde
      * 启动相机预览（外部调用，例如重新拍摄时恢复预览）。
      */
     public void startPreview() {
-        if (camera != null) {
-            camera.startPreview();
-        }
+        // Apply any orientation change deferred while waiting for a captured frame.
+        updateRotation();
     }
 
     /**
@@ -269,6 +268,9 @@ public class CameraPreview extends ResizeAbleSurfaceView implements SurfaceHolde
      */
     public void onStart() {
         addCallback();
+        if (camera == null && getVisibility() == VISIBLE && mSurfaceHolder.getSurface().isValid()) {
+            surfaceCreated(mSurfaceHolder);
+        }
         if (mSensorControler != null) {
             mSensorControler.onStart();
             mSensorControler.setCameraFocusListener(new SensorControler.CameraFocusListener() {
@@ -284,6 +286,9 @@ public class CameraPreview extends ResizeAbleSurfaceView implements SurfaceHolde
      * Activity 退到后台时调用，反注册传感器监听以节省电量。
      */
     public void onStop() {
+        release();
+        // A pending one-shot callback is cancelled when the camera is released.
+        setEnabled(true);
         if (mSensorControler != null) {
             mSensorControler.onStop();
         }

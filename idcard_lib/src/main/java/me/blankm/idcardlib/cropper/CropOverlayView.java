@@ -95,6 +95,7 @@ public class CropOverlayView extends View {
             resetPoints();
         }
 
+        if (bitmap == null || topLeft == null) return;
         drawBackground(canvas);
         //drawVertex(canvas);
         drawEdge(canvas);
@@ -106,6 +107,7 @@ public class CropOverlayView extends View {
      * <p>裁剪框初始化为图片在 View 中的可见区域，减去 {@code defaultMargin} 边距。
      */
     private void resetPoints() {
+        if (bitmap == null || getWidth() <= 0 || getHeight() <= 0) return;
         LogUtils.d(TAG, "resetPoints, bitmap=" + bitmap);
         // 1. calculate bitmap size in new canvas
         float scaleX = bitmap.getWidth() * 1.0f / getWidth();
@@ -146,6 +148,12 @@ public class CropOverlayView extends View {
         topRight = new Point(maxX - defaultMargin, minY + defaultMargin);
         bottomLeft = new Point(minX + defaultMargin, maxY - defaultMargin);
         bottomRight = new Point(maxX - defaultMargin, maxY - defaultMargin);
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (bitmap != null && w > 0 && h > 0) resetPoints();
     }
 
     @Override

@@ -8,10 +8,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Matrix;
 import android.net.Uri;
-import android.os.Build;
-import android.provider.OpenableColumns;
 
-import androidx.annotation.RequiresApi;
 import androidx.exifinterface.media.ExifInterface;
 
 import java.io.ByteArrayInputStream;
@@ -34,46 +31,25 @@ public class UriUtils {
      * 兼容AndroidQ
      * 将Uri 转化 复制到沙盒下
      */
-    @RequiresApi(api = Build.VERSION_CODES.Q)
     public static File uriToFileApiQ(Context context, Uri uri) {
-        File file = null;
-        //android10以上转换
-        if (uri.getScheme().equals(ContentResolver.SCHEME_FILE)) { //相对路径（Android 10）
-            file = new File(uri.getPath());
-        } else if (uri.getScheme().equals(ContentResolver.SCHEME_CONTENT)) {
-            //把文件复制到沙盒目录
-            ContentResolver contentResolver = context.getContentResolver();
-            //query 可能返回 null，且 Cursor 必须关闭，否则泄漏
-            Cursor cursor = contentResolver.query(uri, null, null, null, null);
-            if (cursor == null) {
-                LogUtils.e("UriUtils", "查询 Uri 失败: " + uri);
-                return null;
+        if (uri == null) return null;
+        File cache = null;
+        try {
+            // Do not use provider-controlled display names as filesystem paths.
+            cache = File.createTempFile("idcard_album_", ".img", context.getCacheDir());
+            try (InputStream input = context.getContentResolver().openInputStream(uri);
+                 FileOutputStream output = new FileOutputStream(cache)) {
+                if (input == null) throw new IOException("Empty image stream");
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
             }
-            try {
-                if (cursor.moveToFirst()) {
-                    //部分 ROM 不返回该列，getColumnIndex 会返回 -1，直接取值会抛越界异常
-                    int nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
-                    String displayName = nameIndex >= 0 ? cursor.getString(nameIndex) : "tmp.jpg";
-                    InputStream is = null;
-                    FileOutputStream fos = null;
-                    try {
-                        is = contentResolver.openInputStream(uri);
-                        File cache = new File(context.getExternalCacheDir().getAbsolutePath(), Math.round((Math.random() + 1) * 1000) + displayName);
-                        fos = new FileOutputStream(cache);
-                        android.os.FileUtils.copy(is, fos);
-                        file = cache;
-                    } catch (IOException e) {
-                        LogUtils.e("UriUtils", "复制文件到沙盒失败: " + e);
-                    } finally {
-                        //原实现在异常时不关闭流，这里统一关闭
-                        FileUtils.closeIO(fos, is);
-                    }
-                }
-            } finally {
-                cursor.close();
-            }
+            return cache;
+        } catch (IOException | SecurityException e) {
+            if (cache != null) cache.delete();
+            LogUtils.e("UriUtils", "无法读取所选图片", e);
+            return null;
         }
-        return file;
     }
 
     /**
@@ -206,6 +182,7 @@ public class UriUtils {
      * @return 旋转后的图片
      */
     public static Bitmap rotateBitmapByDegree(Bitmap bm, int degree) {
+        if (bm == null) return null;
         Bitmap returnBm = null;
 
         // 根据旋转角度，生成旋转矩阵

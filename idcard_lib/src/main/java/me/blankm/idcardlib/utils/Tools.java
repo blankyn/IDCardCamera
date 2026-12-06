@@ -18,9 +18,6 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.lang.reflect.Field;
-import java.text.SimpleDateFormat;
-import java.util.Date;
-import java.util.Locale;
 
 import androidx.camera.core.AspectRatio;
 import androidx.camera.core.CameraInfoUnavailableException;
@@ -105,31 +102,13 @@ public final class Tools {
     }
 
     /**
-     * 获取拍照输出路径，格式为 {@code <外部缓存目录>/Camera/IMG_yyyyMMdd_HHmmss.jpg}。
+     * 获取应用专属目录中的拍照输出路径，使用 UUID 避免连拍文件名冲突。
      * <p>目录不存在时会自动创建。
      * @return 拍照文件的绝对路径
      */
     public static String getPicturePath(Context context) {
-//        String cameraPath = Environment.getExternalStorageDirectory().getPath() + File.separator + "DCIM" + File.separator + "Camera";
-
-        String cameraPath = null;
-        if (checkSD()) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                cameraPath = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM) + File.separator + "DCIM" + File.separator + "Camera";
-            } else {
-                cameraPath = Environment.getExternalStorageDirectory().getPath() + File.separator + "DCIM" + File.separator + "Camera";
-            }
-        } else {
-            cameraPath = context.getFilesDir() + File.separator;
-        }
-
-        File cameraFolder = new File(cameraPath);
-        if (!cameraFolder.exists()) {
-            cameraFolder.mkdirs();
-        }
-        //必须指定 Locale.US，否则在阿拉伯语等区域会生成非 ASCII 数字的文件名
-        SimpleDateFormat simpleDateFormat = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US);
-        return cameraFolder.getAbsolutePath() + File.separator + "IMG_" + simpleDateFormat.format(new Date()) + ".jpg";
+        File directory = new File(FileUtils.getImageCacheDir(context));
+        return new File(directory, "IMG_" + java.util.UUID.randomUUID() + ".jpg").getAbsolutePath();
     }
 
     /**

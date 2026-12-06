@@ -6,8 +6,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
-import android.os.Build;
-import android.os.Environment;
 import android.provider.Settings;
 
 import androidx.core.app.ActivityCompat;
@@ -53,46 +51,8 @@ public class PermissionUtils {
      * @return true 表示所有权限已授予
      */
     public static boolean checkPermissionFirst(Context context, int requestCode) {
-        ArrayList<String> permissions = new ArrayList<>();
-
-        // 相机权限（所有版本都需要）
-        if (ActivityCompat.checkSelfPermission(context, Manifest.permission.CAMERA)
-                != PackageManager.PERMISSION_GRANTED) {
-            permissions.add(Manifest.permission.CAMERA);
-        }
-
-        // 存储权限（根据 Android 版本选择）
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Android 13+ 使用新的媒体权限
-            if (ActivityCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES)
-                    != PackageManager.PERMISSION_GRANTED) {
-                permissions.add(Manifest.permission.READ_MEDIA_IMAGES);
-            }
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            // Android 11-12 检查 MANAGE_EXTERNAL_STORAGE
-            if (!Environment.isExternalStorageManager()) {
-                LogUtils.w(TAG, "需要所有文件访问权限");
-                // 注意：MANAGE_EXTERNAL_STORAGE 不能通过 requestPermissions 申请
-                // 需要跳转到设置页面，这里先跳过
-            }
-        } else {
-            // Android 10 及以下使用旧权限
-            if (ActivityCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    != PackageManager.PERMISSION_GRANTED) {
-                permissions.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
-            }
-            if (ActivityCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
-                    != PackageManager.PERMISSION_GRANTED) {
-                permissions.add(Manifest.permission.READ_EXTERNAL_STORAGE);
-            }
-        }
-        if (!permissions.isEmpty()) {
-            LogUtils.d(TAG, "申请权限: " + permissions);
-            //permissions.toArray(new String[permissions.size()]
-            ActivityCompat.requestPermissions((Activity) context, permissions.toArray(new String[permissions.size()]), requestCode);
-            return false;
-        }
-        return true;
+        // Photos are saved in app-specific storage; the picker grants access to its URI.
+        return checkPermissionFirst(context, requestCode, new String[]{Manifest.permission.CAMERA});
     }
 
 
