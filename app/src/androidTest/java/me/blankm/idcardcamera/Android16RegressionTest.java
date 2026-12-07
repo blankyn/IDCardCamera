@@ -136,7 +136,7 @@ public class Android16RegressionTest {
     private void permissionSettings(boolean cameraX) throws Exception {
         open(cameraX, IDCardCameraSelect.TYPE_IDCARD_FRONT);
         if (physicalDevice) {
-            UiObject2 deny = device.wait(Until.findObject(By.res(Pattern.compile(".*:id/permission_deny_button"))), 2500);
+            UiObject2 deny = device.wait(Until.findObject(By.res(Pattern.compile(".*:id/permission_deny(_and_dont_ask_again)?_button"))), 2500);
             if (deny != null) deny.click();
             else waitFor(lib("btn_commit")); // A settings-level denial can suppress the system prompt.
         } else {
@@ -145,11 +145,16 @@ public class Android16RegressionTest {
         step("permission_denied");
         click(lib("btn_commit"));
         assertPhysicalPermissionOwner();
-        click(By.text(Pattern.compile("Permissions|权限|应用权限|权限管理")));
-        assertPhysicalPermissionOwner();
-        click(By.text(Pattern.compile("Camera|相机|摄像头")));
-        assertPhysicalPermissionOwner();
-        click(By.text(Pattern.compile("Allow only while using the app|仅.*使用.*允许|使用时允许")));
+        BySelector allowWhileUsing = By.text(Pattern.compile("Allow only while using the app|仅.*使用.*允许|使用时允许"));
+        // ColorOS may restore the previously opened camera permission page directly.
+        if (!(physicalDevice && device.hasObject(allowWhileUsing)
+                && device.getCurrentPackageName().contains("permissioncontroller"))) {
+            click(By.text(Pattern.compile("Permissions|权限|应用权限|权限管理")));
+            assertPhysicalPermissionOwner();
+            click(By.text(Pattern.compile("Camera|相机|摄像头")));
+            assertPhysicalPermissionOwner();
+        }
+        click(allowWhileUsing);
         step("settings_granted");
         for (int i = 0; i < 5; i++) {
             device.pressBack();
@@ -237,7 +242,14 @@ public class Android16RegressionTest {
         step("picker");
         if (physicalDevice) {
             // Restrict selection to fixtures created by this test, never a personal photo.
-            click(By.text(Pattern.compile("Albums|相册")));
+            click(By.text(Pattern.compile("Albums|相册|相簿|影集")));
+            if (!device.hasObject(By.text("IDCardRegressionDeviceTest"))) {
+                androidx.test.uiautomator.UiScrollable albums = new androidx.test.uiautomator.UiScrollable(
+                        new androidx.test.uiautomator.UiSelector().resourceIdMatches(".*:id/picker_tab_recyclerview").scrollable(true));
+                albums.setMaxSearchSwipes(12);
+                assertTrue("Test album must be reachable", albums.scrollIntoView(
+                        new androidx.test.uiautomator.UiSelector().text("IDCardRegressionDeviceTest")));
+            }
             click(By.text("IDCardRegressionDeviceTest"));
         }
         BySelector thumbnails = By.res(Pattern.compile(".*:id/(icon_thumbnail|thumbnail|image_thumbnail)"));
@@ -324,14 +336,79 @@ public class Android16RegressionTest {
         bitmap.recycle();
         values.clear();
         values.put(MediaStore.Images.Media.IS_PENDING, 0);
+        values.put(MediaStore.Images.Media.WIDTH, 1280);
+        values.put(MediaStore.Images.Media.HEIGHT, 800);
         context.getContentResolver().update(uri, values, null, null);
+        if (physicalDevice) {
+            String path = null;
+            try (android.database.Cursor cursor = context.getContentResolver().query(uri,
+                    new String[]{MediaStore.Images.Media.DATA}, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) path = cursor.getString(0);
+            }
+            if (path != null) {
+                java.util.concurrent.CountDownLatch scanned = new java.util.concurrent.CountDownLatch(1);
+                android.media.MediaScannerConnection.scanFile(context, new String[]{path},
+                        new String[]{"image/png"}, (file, scannedUri) -> scanned.countDown());
+                assertTrue("Fixture scan must complete", scanned.await(15, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            try (android.database.Cursor cursor = context.getContentResolver().query(uri,
+                    new String[]{MediaStore.Images.Media.BUCKET_DISPLAY_NAME, MediaStore.Images.Media.WIDTH,
+                            MediaStore.Images.Media.HEIGHT}, null, null, null)) {
+                assertNotNull(cursor);
+                assertTrue(cursor.moveToFirst());
+                Bundle evidence = new Bundle();
+                evidence.putString("stream", "Fixture bucket=" + cursor.getString(0) + " size="
+                        + cursor.getInt(1) + "x" + cursor.getInt(2) + "\n");
+                InstrumentationRegistry.getInstrumentation().sendStatus(0, evidence);
+            }
+        }
     }
 
     private BySelector lib(String id) { return By.res(APP, id); }
     private UiObject2 waitFor(BySelector selector) {
         UiObject2 view = device.wait(Until.findObject(selector), TIMEOUT);
+        if (view == null) reportMissingUi(selector);
         assertNotNull("Missing UI: " + selector, view);
         return view;
+    }
+
+    private void reportMissingUi(BySelector selector) {
+        Bundle status = new Bundle();
+        String owner = device.getCurrentPackageName();
+        StringBuilder details = new StringBuilder("Missing ").append(selector)
+                .append("; foreground=").append(owner).append("\n");
+        File snapshot = null;
+        try {
+            if (owner != null && (APP.equals(owner) || owner.matches(
+                    ".*(gallery|photos|documentsui|providers\\.media|permissioncontroller|securitypermission).*"))) {
+                snapshot = File.createTempFile("idcard_ui_", ".xml", context.getCacheDir());
+                device.dumpWindowHierarchy(snapshot);
+                try (FileInputStream input = new FileInputStream(snapshot)) {
+                    org.xmlpull.v1.XmlPullParser parser = android.util.Xml.newPullParser();
+                    parser.setInput(input, "UTF-8");
+                    while (parser.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                        if (parser.getEventType() != org.xmlpull.v1.XmlPullParser.START_TAG
+                                || !"node".equals(parser.getName())) continue;
+                        String id = parser.getAttributeValue(null, "resource-id");
+                        if (id != null && !id.isEmpty()) details.append("id=").append(id).append("\n");
+                        for (String field : new String[]{"text", "content-desc"}) {
+                            String text = parser.getAttributeValue(null, field);
+                            if (text != null && text.matches("Photos|Albums|照片|图片|相片|相册|相簿|影集|照片和视频|"
+                                    + "继续|允许|不允许|完成|取消|选择照片|选择照片和视频|使用时允许|提示|确定|去设置|"
+                                    + "IDCardRegressionDeviceTest|IDCardCamera 真机回归")) {
+                                details.append(field).append("=").append(text).append("\n");
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception error) {
+            details.append("UI diagnostic unavailable: ").append(error.getClass().getSimpleName());
+        } finally {
+            if (snapshot != null) snapshot.delete();
+        }
+        status.putString("stream", details.toString());
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, status);
     }
     private void click(BySelector selector) { waitFor(selector).click(); }
     private void step(String label) {

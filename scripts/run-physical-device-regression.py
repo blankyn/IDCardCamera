@@ -26,6 +26,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--serial', required=True)
     parser.add_argument('--adb', default='/Volumes/software/android-studio/sdk/platform-tools/adb')
+    parser.add_argument('--fast', action='store_true', help='Run assertions without copying screenshots or photos over ADB')
     parser.add_argument('--skip-install', action='store_true', help='Use the already installed isolated test APKs')
     parser.add_argument('--case', choices=CASES, action='append', dest='cases')
     parser.add_argument('--output', type=Path, default=ROOT / 'build/reports/physical-device-regression')
@@ -45,10 +46,11 @@ def main():
             raise RuntimeError('Cannot determine isolated app camera permission')
         return grant.group(1) == 'true'
 
-    def permission_denied_in_settings():
+    def camera_permission_in_settings(granted):
         # Some OEMs forbid adb permission commands. Use the user-facing settings of this isolated app.
-        run('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0')
-        run('shell', 'settings', 'put', 'system', 'user_rotation', '0')
+        # OEM wireless shells may forbid WRITE_SETTINGS; UI instrumentation still controls rotation.
+        run('shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0', check=False)
+        run('shell', 'settings', 'put', 'system', 'user_rotation', '0', check=False)
         run('shell', 'am', 'start', '-W', '-f', '0x10008000', '-a', 'android.settings.APPLICATION_DETAILS_SETTINGS', '-d', 'package:' + APP)
         time.sleep(1)
         def nodes():
@@ -70,12 +72,20 @@ def main():
             run('shell', 'input', 'tap', str((bounds[0] + bounds[2]) // 2), str((bounds[1] + bounds[3]) // 2))
             time.sleep(1)
         for _ in range(8):
-            if not camera_granted():
+            if camera_granted() == granted:
                 run('shell', 'input', 'keyevent', 'KEYCODE_HOME')
                 return
             page = nodes()
             chosen = None
-            for expression in [r"不允许|Don't allow|Deny|仍然不允许|仍要拒绝", r'Camera|相机|摄像头', r'Permissions|权限|应用权限|权限管理']:
+            camera_page = any(re.search(r'Camera permission|摄像头权限|相机权限',
+                                       n.get('text', '') + ' ' + n.get('content-desc', ''), re.IGNORECASE)
+                              for n in page)
+            # App details can show "Don't allow" as a notification summary. Only tap denial
+            # on the camera permission page, never on a generic app-details summary row.
+            choice = r'使用时允许|仅.*使用.*允许|Allow only while using the app' if granted else r"不允许|Don't allow|Deny|仍然不允许|仍要拒绝"
+            expressions = [choice] if camera_page else [
+                r'Camera|相机|摄像头', r'Permissions|权限|应用权限|权限管理']
+            for expression in expressions:
                 matches = [n for n in page if re.fullmatch(expression, n.get('text', ''))]
                 if matches:
                     chosen = next((n for n in matches if n.get('resource-id') in ['android:id/button1', 'android:id/button2']), matches[0])
@@ -83,12 +93,14 @@ def main():
             if chosen is None:
                 raise RuntimeError('Unable to locate camera permission controls for the isolated app')
             tap(chosen)
-        raise RuntimeError('Camera permission was not denied in settings')
+        raise RuntimeError('Camera permission did not reach the requested test state')
 
     api = int(run('shell', 'getprop', 'ro.build.version.sdk').strip())
     if api < 29:
         parser.error('This UI harness requires API 29+; the library still supports API 21.')
+    args.output = args.output / ('run-' + str(time.time_ns()))
     args.output.mkdir(parents=True, exist_ok=True)
+    print('Report directory:', args.output, flush=True)
     environment = {key: run('shell', 'getprop', key).strip() for key in
                    ['ro.product.manufacturer', 'ro.product.model', 'ro.build.fingerprint',
                     'ro.build.version.release', 'ro.build.version.sdk', 'ro.product.cpu.abi']}
@@ -117,7 +129,13 @@ def main():
                 run('shell', 'pm', 'revoke', APP, 'android.permission.CAMERA', check=False)
                 run('shell', 'pm', 'clear-permission-flags', APP, 'android.permission.CAMERA', 'user-set', 'user-fixed', check=False)
                 if camera_granted():
-                    permission_denied_in_settings()
+                    camera_permission_in_settings(False)
+            else:
+                run('shell', 'pm', 'grant', APP, 'android.permission.CAMERA', check=False)
+                if not camera_granted():
+                    camera_permission_in_settings(True)
+            # Clear only this isolated test case's screenshots so a retry cannot export old evidence.
+            run('shell', 'rm', '-f', '/sdcard/Android/data/' + APP + '/files/regression/' + name + '_*.png', check=False)
             started = run('shell', 'date "+%m-%d %H:%M:%S.000"').strip()
             print('RUN', name, flush=True)
             timed_out = False
@@ -138,12 +156,21 @@ def main():
             (folder / 'instrumentation.txt').write_text(output)
             (folder / 'logcat.txt').write_text(run('logcat', '-d', '--uid=' + uid, '-T', started, '-v', 'threadtime',
                                                    '-s', 'IDCardCamera', 'AndroidRuntime', 'TestRunner', check=False))
-            run('pull', '/sdcard/Android/data/' + APP + '/files/regression', str(folder), check=False)
-            # Export only the result images explicitly returned by this case.
-            images = folder / 'images'
-            images.mkdir(exist_ok=True)
-            for path in set(re.findall(r'image=(/storage/emulated/0/Android/data/' + re.escape(APP) + r'/files/Pictures/cache/[^\s]+)', output)):
-                run('pull', path, str(images), check=False)
+            if not args.fast:
+                # Wireless export can be slow; copy this case's key screenshots, not every previous run.
+                remote_screenshots = '/sdcard/Android/data/' + APP + '/files/regression'
+                names = run('shell', 'ls', remote_screenshots, check=False).splitlines()
+                selected = [item for item in names if re.fullmatch(
+                    re.escape(name) + r'_\d+_(returned_\d+_images|portrait_review|album_landscape|landscape_preview)\.png', item)]
+                if selected:
+                    destination = folder / 'regression'
+                    destination.mkdir(exist_ok=True)
+                    run('pull', *[remote_screenshots + '/' + item for item in selected], str(destination), check=False)
+                # Export only the result images explicitly returned by this case.
+                images = folder / 'images'
+                images.mkdir(exist_ok=True)
+                for path in set(re.findall(r'image=(/storage/emulated/0/Android/data/' + re.escape(APP) + r'/files/Pictures/cache/[^\s]+)', output)):
+                    run('pull', path, str(images), check=False)
             interrupted = not timed_out and 'INSTRUMENTATION_CODE:' not in output
             passed = code == 0 and 'OK (1 test)' in output and 'FAILURES!!!' not in output
             results.append({'case': name, 'passed': passed, 'timed_out': timed_out, 'interrupted': interrupted})
