@@ -52,7 +52,7 @@
 
 ``` gradle
    dependencies {
-        implementation 'io.github.blankyn:idcard_lib:1.0.7'//请使用最新版本
+        implementation 'io.github.blankyn:idcard_lib:1.0.8'//请使用最新版本
         implementation 'androidx.appcompat:appcompat:1.3.1'//目前仅支持AndroidX
    }
 ```
